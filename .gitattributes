@@ -1,0 +1,6 @@
+# Scripts and patches run in Linux shells: keep LF on every checkout
+*.sh    text eol=lf
+*.patch text eol=lf
+
+# The committed SD card files: as built on every checkout, and left out of the source archive
+releases/** -text export-ignore

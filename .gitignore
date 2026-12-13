@@ -1,0 +1,39 @@
+# Everything kept on this PC only: references, notes, firmware and the release files (never committed)
+/local/
+
+# Nokia firmware, dumps and game/app files: never commit
+*.rom
+*.fpsx
+*.C0
+*.C00
+*.V[0-9][0-9]
+*.UDA
+n70patch.bin
+ape.bin
+nand.raw
+wallet.bin
+.n70fw/
+*.img
+
+# Quartus build output
+*.qws
+*.rpt
+*.summary
+*.smsg
+*.done
+*.jdi
+*.sld
+*.pin
+*.qarlog
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Quartus build output under fpga/
+/fpga/db/
+/fpga/incremental_db/
+/fpga/output_files/
+/fpga/build_id.v
+/fpga/c5_pin_model_dump.txt
+/fpga/jtag.cdf

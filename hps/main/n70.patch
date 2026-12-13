@@ -1,0 +1,30 @@
+diff --git a/support.h b/support.h
+index edab25b..f4717e3 100644
+--- a/support.h
++++ b/support.h
+@@ -109,3 +109,6 @@
+ 
+ // cores without consolidated support code
+ #include "support/core/core_ids.h"
++
++// N70
++#include "support/n70/n70.h"
+diff --git a/user_io.cpp b/user_io.cpp
+index 1bc6f1b..79e6c84 100644
+--- a/user_io.cpp
++++ b/user_io.cpp
+@@ -1397,6 +1397,8 @@ void user_io_init(const char *path, const char *xml)
+ 		app_restart(path, xml, main);
+ 	}
+ 
++	n70_init(user_io_get_core_name());
++
+ 	uint8_t hotswap[4] = {};
+ 	ide_reset(hotswap);
+ 
+@@ -3790,2 +3792,5 @@
+ static void send_keycode(unsigned short key, int press)
+ {
++	if (n70_keyboard_key(key, press))
++		return;
++

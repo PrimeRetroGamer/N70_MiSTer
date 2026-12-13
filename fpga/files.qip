@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+set_global_assignment -name SYSTEMVERILOG_FILE N70.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/n70_bridge.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/n70_keypad.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/n70_timers.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/n70_ih.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/n70_devpages.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/n70_input.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/n70_video.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/n70_nand.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/n70_ddr_arb.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/n70_ddr_copy.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/n70_audio.sv
+set_global_assignment -name QIP_FILE rtl/pll/pll.qip
+set_global_assignment -name SDC_FILE N70.sdc
+set_global_assignment -name VERILOG_FILE sys/h2f_axi3_to_lite.v

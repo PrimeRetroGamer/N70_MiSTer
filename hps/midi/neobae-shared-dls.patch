@@ -1,0 +1,102 @@
+--- a/neobae/src/BAE_Source/Common/GenDLS_MobileBAE.h
++++ b/neobae/src/BAE_Source/Common/GenDLS_MobileBAE.h
+@@ -142,6 +142,9 @@
+ };
+ 
+ struct DLS_Bank {
++    uint32_t references;
++    float measuredLoudness;
++    bool loudnessMeasured;
+     bool isDLSM;
+     /* True if the file contains Level-2 chunks (art2/lar2/rgn2). Used under
+      * -dlscompat to pick DLS2 vs DLS1 implied default connections. */
+@@ -183,6 +186,7 @@
+ OPErr GM_LoadDLSAsXMFOverlayFromMemory(struct GM_Mixer* pMixer, const void* pMemory, uint32_t memorySize);
+ void GM_UnloadXMFDLSOverlay(struct GM_Mixer* pMixer);
+ void GM_UnloadDLSBank(DLS_Bank* pBank);
++OPErr GM_ShareMainDLSBank(struct GM_Mixer* target, const struct GM_Mixer* source);
+ 
+ /* Median effective sample loudness (linear) for a loaded DLS bank, including
+  * sample/region attenuation. 0 if unavailable. */
+--- a/neobae/src/BAE_Source/Common/GenDLS_MobileBAE.c
++++ b/neobae/src/BAE_Source/Common/GenDLS_MobileBAE.c
+@@ -1966,6 +1966,7 @@
+ 
+     XSetMemory(*ppBank, (int32_t)sizeof(DLS_Bank), 0);
+     DLS_Bank* bank = *ppBank;
++    bank->references = 1;
+ 
+     DLS_ParserState root_state;
+     root_state.start = (const uint8_t*)pMemory;
+@@ -2253,6 +2254,25 @@
+     return NO_ERR;
+ }
+ 
++/* Share only sample and instrument data. Channels, voices and timing
++ * remain private to the destination mixer. */
++OPErr GM_ShareMainDLSBank(struct GM_Mixer* target, const struct GM_Mixer* source) {
++    if (!target || target->pDLSSynth || !source || !source->pDLSSynth ||
++        !source->pDLSSynth->banks[0] || source->pDLSSynth->banks[1])
++        return PARAM_ERR;
++
++    OPErr err = GM_InitDLSSynth(&target->pDLSSynth, target->outputRate);
++    if (err != NO_ERR)
++        return err;
++
++    DLS_Bank* bank = source->pDLSSynth->banks[0];
++    bank->references++;
++    target->pDLSSynth->banks[0] = bank;
++    target->isDLS = true;
++    GM_BankBalance_OnDlsBanksChanged(target);
++    return NO_ERR;
++}
++
+ OPErr GM_LoadDLSAsXMFOverlayFromMemory(struct GM_Mixer* pMixer, const void* pMemory, uint32_t memorySize)
+ {
+     DLS_Bank* bank = NULL;
+@@ -2430,7 +2450,7 @@
+     return 0.5f * (values[count / 2 - 1] + values[count / 2]);
+ }
+ 
+-float GM_DLS_MeasureBankLoudness(DLS_Bank* bank)
++static float dls_measure_bank_loudness(DLS_Bank* bank)
+ {
+     enum { kMaxValues = 128, kProbeKey = 60, kProbeVel = 64, kStride = 8 };
+     float values[kMaxValues];
+@@ -2511,8 +2531,19 @@
+     return PV_DLS_MedianInPlace(values, valueCount) * 0.25f;
+ }
+ 
++float GM_DLS_MeasureBankLoudness(DLS_Bank* bank) {
++    if (!bank)
++        return 0.0f;
++    if (!bank->loudnessMeasured) {
++        bank->measuredLoudness = dls_measure_bank_loudness(bank);
++        bank->loudnessMeasured = true;
++    }
++    return bank->measuredLoudness;
++}
++
+ void GM_UnloadDLSBank(DLS_Bank* pBank) {
+-    if (!pBank) return;
++    if (!pBank || --pBank->references)
++        return;
+     
+     if (pBank->instruments) {
+         for (uint32_t i = 0; i < pBank->declaredInstrumentCount; i++) {
+--- a/neobae/src/BAE_Source/Common/NeoBAE.c
++++ b/neobae/src/BAE_Source/Common/NeoBAE.c
+@@ -4846,6 +4846,13 @@
+     return err;
+ }
+ 
++BAEResult BAEMixer_ShareMainDLSBank(BAEMixer target, BAEMixer source)
++{
++    if (!target || !source || !target->pMixer || !source->pMixer)
++        return BAE_PARAM_ERR;
++    return BAE_TranslateOPErr(GM_ShareMainDLSBank(target->pMixer, source->pMixer));
++}
++
+ BAEResult BAEMixer_UnloadDLSBank(BAEMixer mixer)
+ {
+     if (mixer && mixer->pMixer)

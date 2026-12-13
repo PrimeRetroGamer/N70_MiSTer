@@ -1,0 +1,247 @@
+--- a/neobae/src/BAE_Source/Common/GenDLS_MobileBAE.c
++++ b/neobae/src/BAE_Source/Common/GenDLS_MobileBAE.c
+@@ -488,13 +488,14 @@
+ 
+ static void dls_env_init(DLS_Envelope* env, int32_t delayMicros, int32_t attackMicros, int32_t holdMicros,
+                          int32_t decayMicros, int32_t sustainQ16, int32_t releaseMicros,
+-                         bool eg1, int32_t sampleRate) {
+-    (void)sampleRate;
++                         bool eg1, bool mobileClock) {
+     env->delayMicros = dls_clamp(delayMicros, 0, 40000000);
+     env->attackMicros = dls_clamp(attackMicros, 0, 40000000);
+     env->holdMicros = dls_clamp(holdMicros, 0, 40000000);
+     env->decayMicros = dls_clamp(decayMicros, 0, 40000000);
+-    env->attackTicks = dls_micros_to_control_ticks(env->attackMicros);
++    /* The phone skips attacks of 5 ms or less. */
++    env->timedAttack = mobileClock ? env->attackMicros > 5000
++                                 : dls_micros_to_control_ticks(env->attackMicros) > 0;
+     env->decayTicks = dls_micros_to_control_ticks(env->decayMicros);
+     env->releaseMicros = dls_clamp(releaseMicros, 0, 40000000);
+     env->activeReleaseMicros = env->releaseMicros;
+@@ -507,11 +508,9 @@
+     env->current = 0;
+     env->eg1Current = 0;
+     env->stage = env->delayMicros == 0 ? DLS_ENV_ATTACK : DLS_ENV_DELAY;
+-    /* Match delay→attack handoff: EG1 attack math uses tickIndex in 10 ms
+-       units and treats the first attack sample as tickIndex=10000. Starting
+-       at 0 made short non-zero attacks (e.g. Windows GM Celesta ~2 ms) begin
+-       at gain 0 for a full control block (~10 ms soft fade-in). */
+-    env->tickIndex = (env->stage == DLS_ENV_ATTACK) ? 10000 : 0;
++    /* The firmware starts a newly triggered attack at elapsed time zero.
++       Keep the existing first-tick convention for the other DLS modes. */
++    env->tickIndex = (!mobileClock && env->stage == DLS_ENV_ATTACK) ? 10000 : 0;
+     env->shutdownStart = 0;
+     env->finished = false;
+ }
+@@ -557,7 +556,7 @@
+         }
+     } else if (env->stage == DLS_ENV_ATTACK) {
+         int32_t step;
+-        if (env->attackTicks == 0) {
++        if (!env->timedAttack) {
+             env->current = DLS_EG2_FULL;
+             env->stage = env->holdMicros == 0 ? (env->decayTicks == 0 ? DLS_ENV_SUSTAIN : DLS_ENV_DECAY) : DLS_ENV_HOLD;
+             env->tickIndex = 0;
+@@ -632,10 +631,7 @@
+             env->tickIndex += 10000;
+         }
+     } else if (env->stage == DLS_ENV_ATTACK) {
+-        /* attackTicks==0 covers authored 0 and sub-5 ms attacks (same threshold
+-           as EG2 / dls_micros_to_control_ticks). Checking only attackMicros==0
+-           left Celesta-style ~2 ms attacks on the slow ramp path. */
+-        if (env->attackMicros == 0 || env->attackTicks == 0) {
++        if (!env->timedAttack) {
+             env->stage = env->holdMicros == 0 ? (env->decayMicros == 0 ? DLS_ENV_SUSTAIN : DLS_ENV_DECAY) : DLS_ENV_HOLD;
+             env->tickIndex = 0;
+             env->eg1Current = DLS_EG1_FULL;
+@@ -3777,9 +3773,9 @@
+     if (v->baseIncrement < 1) v->baseIncrement = 1;
+ 
+     dls_env_init(&v->envelope, eg1Delay, eg1Attack, eg1Hold, eg1Decay,
+-                 art->eg1Sustain, eg1Release, true, sampleRate);
++                 art->eg1Sustain, eg1Release, true, mixer->mobileDlsGain != 0);
+     dls_env_init(&v->eg2Envelope, eg2Delay, eg2Attack, eg2Hold, eg2Decay,
+-                 art->eg2Sustain, eg2Release, false, sampleRate);
++                 art->eg2Sustain, eg2Release, false, mixer->mobileDlsGain != 0);
+     v->envelope.forceQuirks = dls_bank_quirks(v->parentBank);
+     v->eg2Envelope.forceQuirks = dls_bank_quirks(v->parentBank);
+     if (!v->envelope.forceQuirks) {
+@@ -3868,16 +3864,10 @@
+         v->reverbSend = v->targetReverbSend;
+         v->chorusSend = v->targetChorusSend;
+ 
+-        v->rampStartLeftGain = v->leftGain;
+-        v->rampStartRightGain = v->rightGain;
+-        v->rampStartReverbSend = v->reverbSend;
+-        v->rampStartChorusSend = v->chorusSend;
+-        v->rampSegmentFrame = 0;
+-        v->rampSegmentFrames = 0;
+-        v->rampSegmentStartLeftGain = v->leftGain;
+-        v->rampSegmentStartRightGain = v->rightGain;
+-        v->rampSegmentStartReverbSend = v->reverbSend;
+-        v->rampSegmentStartChorusSend = v->chorusSend;
++        v->leftRamp = (DLS_GainRamp){0};
++        v->rightRamp = (DLS_GainRamp){0};
++        v->reverbRamp = (DLS_GainRamp){0};
++        v->chorusRamp = (DLS_GainRamp){0};
+         v->rampInitialized = true;
+         v->rampFrame = 0;
+         v->currentIncrement = (v->baseIncrement * dls_pitch_cents_to_ratio_q16(runtimePitch * 100)) >> 16;
+@@ -3888,6 +3878,28 @@
+     v->keyHeld = true;
+     v->sustainSnapshot = false;
+     v->active = true;
++}
++
++/* Advance start + trunc((target - start) * t / frames) exactly.
++ * The remainder carries between samples, so only setup needs division. */
++static inline void dls_ramp_begin(DLS_GainRamp* ramp, int32_t before, int32_t after, int32_t frames) {
++    int64_t delta = (int64_t)after - before;
++    ramp->step = (int32_t)(delta / frames);
++    ramp->remainder = (int32_t)(delta % frames);
++    ramp->error = 0;
++}
++
++static inline int32_t dls_ramp_next(DLS_GainRamp* ramp, int32_t gain, int32_t frames) {
++    gain += ramp->step;
++    ramp->error += ramp->remainder;
++    if (ramp->error >= frames) {
++        ramp->error -= frames;
++        ++gain;
++    } else if (ramp->error <= -frames) {
++        ramp->error += frames;
++        --gain;
++    }
++    return gain;
+ }
+ 
+ static void dls_voice_fast_kill(DLS_Voice* v) {
+@@ -4792,10 +4804,10 @@
+                     v->rampInitialized = true;
+                 }
+ 
+-                v->rampStartLeftGain = v->leftGain;
+-                v->rampStartRightGain = v->rightGain;
+-                v->rampStartReverbSend = v->reverbSend;
+-                v->rampStartChorusSend = v->chorusSend;
++                dls_ramp_begin(&v->leftRamp, v->leftGain, v->targetLeftGain, v->controlBlockFrames);
++                dls_ramp_begin(&v->rightRamp, v->rightGain, v->targetRightGain, v->controlBlockFrames);
++                dls_ramp_begin(&v->reverbRamp, v->reverbSend, v->targetReverbSend, v->controlBlockFrames);
++                dls_ramp_begin(&v->chorusRamp, v->chorusSend, v->targetChorusSend, v->controlBlockFrames);
+                 v->rampFrame = 0;
+ 
+                 if (v->position == 0) {
+@@ -4861,7 +4873,9 @@
+             v->lastFiltered = false;
+             if (v->filterEnabled && dls_filter_enabled(&v->filter)) {
+                 leftSample = dls_filter_next_left(&v->filter, leftSample);
+-                rightSample = dls_filter_next_right(&v->filter, rightSample);
++                /* Mono waves use identical filter inputs on both channels. */
++                rightSample = v->wave->channels == 1 ? leftSample
++                    : dls_filter_next_right(&v->filter, rightSample);
+                 v->lastFiltered = true;
+             }
+ 
+@@ -4889,13 +4903,12 @@
+             {
+                 int32_t rampFrames = v->controlBlockFrames;
+                 if (v->rampFrame < rampFrames) {
+-                    int32_t t = v->rampFrame;
+-                    int32_t n = rampFrames;
+-                    v->leftGain  = v->rampStartLeftGain  + (int32_t)(((int64_t)(v->targetLeftGain  - v->rampStartLeftGain)  * t) / n);
+-                    v->rightGain = v->rampStartRightGain + (int32_t)(((int64_t)(v->targetRightGain - v->rampStartRightGain) * t) / n);
+-                    v->reverbSend = v->rampStartReverbSend + (int32_t)(((int64_t)(v->targetReverbSend - v->rampStartReverbSend) * t) / n);
+-                    v->chorusSend = v->rampStartChorusSend + (int32_t)(((int64_t)(v->targetChorusSend - v->rampStartChorusSend) * t) / n);
+-                    v->rampFrame++;
++                    if (v->rampFrame++ > 0) {
++                        v->leftGain = dls_ramp_next(&v->leftRamp, v->leftGain, rampFrames);
++                        v->rightGain = dls_ramp_next(&v->rightRamp, v->rightGain, rampFrames);
++                        v->reverbSend = dls_ramp_next(&v->reverbRamp, v->reverbSend, rampFrames);
++                        v->chorusSend = dls_ramp_next(&v->chorusRamp, v->chorusSend, rampFrames);
++                    }
+                 } else {
+                     v->leftGain = v->targetLeftGain;
+                     v->rightGain = v->targetRightGain;
+@@ -4915,9 +4928,9 @@
+             int64_t rightSampleScaled = rightSampleUnscaled << (OUTPUT_SCALAR + scalar_modifier);
+ 
+             /* Per-voice bank balance: XMF overlay (banks[1]) vs main (banks[0]). */
+-            {
+-                int32_t voiceBalQ16 = (v->parentBank && v->parentBank == synth->banks[1])
+-                    ? balXmfQ16 : balMainQ16;
++            int32_t voiceBalQ16 = (v->parentBank && v->parentBank == synth->banks[1])
++                ? balXmfQ16 : balMainQ16;
++            if (voiceBalQ16 != 0x10000) {
+                 leftSampleScaled = (leftSampleScaled * voiceBalQ16) >> 16;
+                 rightSampleScaled = (rightSampleScaled * voiceBalQ16) >> 16;
+             }
+@@ -4941,20 +4954,14 @@
+                 // (those reverb types read from songBufferReverb which expects scaled audio, not raw samples)
+                 // Average L+R (>> 1) to get mono without doubling the level
+                 int64_t monoScaled = ((leftSampleUnscaled + rightSampleUnscaled) >> 1) << (OUTPUT_SCALAR + scalar_modifier);
+-                {
+-                    int32_t voiceBalQ16 = (v->parentBank && v->parentBank == synth->banks[1])
+-                        ? balXmfQ16 : balMainQ16;
++                if (voiceBalQ16 != 0x10000)
+                     monoScaled = (monoScaled * voiceBalQ16) >> 16;
+-                }
+                 revOut += (monoScaled * v->reverbSend) >> 16;
+             }
+             if (pChorusBuffer && v->chorusSend > 0) {
+                 int64_t monoScaled = ((leftSampleUnscaled + rightSampleUnscaled) >> 1) << (OUTPUT_SCALAR + scalar_modifier);
+-                {
+-                    int32_t voiceBalQ16 = (v->parentBank && v->parentBank == synth->banks[1])
+-                        ? balXmfQ16 : balMainQ16;
++                if (voiceBalQ16 != 0x10000)
+                     monoScaled = (monoScaled * voiceBalQ16) >> 16;
+-                }
+                 choOut += (monoScaled * v->chorusSend) >> 16;
+             }
+         }
+--- a/neobae/src/BAE_Source/Common/GenDLS_MobileBAE.h
++++ b/neobae/src/BAE_Source/Common/GenDLS_MobileBAE.h
+@@ -233,7 +233,7 @@
+     int32_t attackMicros;
+     int32_t holdMicros;
+     int32_t decayMicros;
+-    int32_t attackTicks;
++    bool timedAttack;
+     int32_t decayTicks;
+     int32_t releaseMicros;
+     int32_t activeReleaseMicros;
+@@ -318,6 +318,12 @@
+ 
+ #define DLS_MAX_VOICE_POOL 256
+ 
++typedef struct {
++    int32_t step;
++    int32_t remainder;
++    int32_t error;
++} DLS_GainRamp;
++
+ struct DLS_Voice {
+     bool active;
+     bool keyHeld;
+@@ -375,18 +381,11 @@
+     int32_t targetReverbSend;
+     int32_t targetChorusSend;
+ 
+-    int32_t rampStartLeftGain;
+-    int32_t rampStartRightGain;
+-    int32_t rampStartReverbSend;
+-    int32_t rampStartChorusSend;
++    DLS_GainRamp leftRamp;
++    DLS_GainRamp rightRamp;
++    DLS_GainRamp reverbRamp;
++    DLS_GainRamp chorusRamp;
+     int32_t rampFrame;
+-
+-    int32_t rampSegmentFrame;
+-    int32_t rampSegmentFrames;
+-    int32_t rampSegmentStartLeftGain;
+-    int32_t rampSegmentStartRightGain;
+-    int32_t rampSegmentStartReverbSend;
+-    int32_t rampSegmentStartChorusSend;
+     bool rampInitialized; /* first-control-tick gain/send initialization */
+ 
+     int32_t leftGain;
