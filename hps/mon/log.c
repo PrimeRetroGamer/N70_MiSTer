@@ -125,26 +125,16 @@ void logf(const char *fmt, ...)
 {
     char b[256];
     va_list ap;
-    uint32_t us = (uint32_t)(gtime() / 200u);  // PERIPHCLK 200 MHz
+    uint64_t t = gtime();                       // PERIPHCLK 200 MHz
     int n;
 
-    n = 0;
-    {
-        // "[sssss.uuuuuu] "
-        char t[24];
-        int k = 0;
-        uint32_t s = us / 1000000u, f = us % 1000000u, d;
-        t[k++] = '[';
-        for (d = 10000; d; d /= 10)
-            t[k++] = (char)('0' + s / d % 10);
-        t[k++] = '.';
-        for (d = 100000; d; d /= 10)
-            t[k++] = (char)('0' + f / d % 10);
-        t[k++] = ']';
-        t[k++] = ' ';
-        for (; n < k; n++)
-            b[n] = t[n];
-    }
+    // "[sssss.uuuuuu] ", with more digits for the seconds after a day
+    b[0] = '[';
+    n = put_num(b, (int)sizeof b, 1, (uint32_t)(t / 200000000u), 10, 5, '0', 0);
+    b[n++] = '.';
+    n = put_num(b, (int)sizeof b, n, (uint32_t)(t % 200000000u) / 200u, 10, 6, '0', 0);
+    b[n++] = ']';
+    b[n++] = ' ';
     va_start(ap, fmt);
     n += vfmt(b + n, (int)sizeof b - 1 - n, fmt, ap);
     va_end(ap);

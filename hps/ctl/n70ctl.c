@@ -49,6 +49,7 @@
 
 #include "cpu1.h"
 #include "card.h"
+#include "nand_store.h"
 #include "../common/n70_net.h"
 #include "../common/n70_keyboard.h"
 
@@ -61,19 +62,16 @@
 // ---- /dev/mem, strongly ordered (O_SYNC): only aligned word accesses ----
 
 static int g_fd = -1;
-struct mapc { uint32_t base; volatile uint8_t *p; };
-static struct mapc g_map[16];
-static int g_nmap;
+// each MB of physical memory is mapped at its first use and stays mapped: callers keep pointers into it
+static volatile uint8_t *g_map[4096];
 
 static volatile uint8_t *pa_ptr(uint32_t pa)
 {
-    uint32_t base = pa & ~0xFFFFFu;
-    int i;
+    volatile uint8_t **m = &g_map[pa >> 20];
     void *p;
 
-    for (i = 0; i < g_nmap; i++)
-        if (g_map[i].base == base)
-            return g_map[i].p + (pa - base);
+    if (*m)
+        return *m + (pa & 0xFFFFFu);
     if (g_fd < 0) {
         g_fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
         if (g_fd < 0) {
@@ -81,23 +79,13 @@ static volatile uint8_t *pa_ptr(uint32_t pa)
             exit(2);
         }
     }
-    p = mmap(NULL, 0x100000, PROT_READ | PROT_WRITE, MAP_SHARED, g_fd, base);
+    p = mmap(NULL, 0x100000, PROT_READ | PROT_WRITE, MAP_SHARED, g_fd, pa & ~0xFFFFFu);
     if (p == MAP_FAILED) {
-        fprintf(stderr, "mmap %08x: %s (pa %08x, %d cached:", base, strerror(errno), pa, g_nmap);
-        for (i = 0; i < g_nmap; i++)
-            fprintf(stderr, " %08x", g_map[i].base);
-        fprintf(stderr, ")\n");
+        fprintf(stderr, "mmap %08x: %s\n", pa, strerror(errno));
         exit(2);
     }
-    if (g_nmap == (int)(sizeof g_map / sizeof g_map[0])) {
-        munmap((void *)g_map[0].p, 0x100000);
-        memmove(g_map, g_map + 1, sizeof g_map - sizeof g_map[0]);
-        g_nmap--;
-    }
-    g_map[g_nmap].base = base;
-    g_map[g_nmap].p = p;
-    g_nmap++;
-    return (volatile uint8_t *)p + (pa - base);
+    *m = p;
+    return *m + (pa & 0xFFFFFu);
 }
 
 static uint32_t mrd(uint32_t pa) { return *(volatile uint32_t *)pa_ptr(pa); }
@@ -442,6 +430,14 @@ static int cmd_fpga(void)
 #define WALLET_FILE SAVE_DIR "/wallet.bin"  // the modem's secure storage (struct n70wallet, mon/ssi.c)
 #define CLOCK_FILE SAVE_DIR "/clock.txt"    // the phone's clock (UTC) minus MiSTer's, seconds (mon/ssi.c)
 
+// MiSTer's UTC, or 0 while it has none: without an RTC board Linux starts in 1970 until the network brings the time
+static uint32_t clock_now(void)
+{
+    time_t t = time(0);
+
+    return t >= 1735689600 ? (uint32_t)t : 0u;  // from 2025
+}
+
 static int32_t clock_load(void)
 {
     FILE *f = fopen(CLOCK_FILE, "r");
@@ -453,6 +449,18 @@ static int32_t clock_load(void)
         v = 0;
     fclose(f);
     return (int32_t)v;
+}
+
+// A finished file takes its name, on the card when this returns (syncfs: see nand_store.c).
+static int install_file(const char *from, const char *to)
+{
+    int rc = -1, dir = open(SAVE_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+    if (dir >= 0 && !rename(from, to))
+        rc = syncfs(dir);
+    if (dir >= 0)
+        close(dir);
+    return rc;
 }
 
 // the offset the phone last set, when it changed since boot (temp file, rename)
@@ -471,7 +479,7 @@ static int clock_save(void)
     int failed = fprintf(f, "%ld\n", (long)v) < 0 || fflush(f) || fsync(fileno(f));
     if (fclose(f))
         failed = 1;
-    if (failed || rename(CLOCK_FILE ".tmp", CLOCK_FILE)) {
+    if (failed || install_file(CLOCK_FILE ".tmp", CLOCK_FILE)) {
         perror(CLOCK_FILE);
         unlink(CLOCK_FILE ".tmp");
         return -1;
@@ -499,7 +507,7 @@ static int wallet_save(void)
     int failed = fwrite(buf, 1, sizeof buf, f) != sizeof buf || fflush(f) || fsync(fileno(f));
     if (fclose(f))
         failed = 1;
-    if (failed || rename(WALLET_FILE ".tmp", WALLET_FILE)) {
+    if (failed || install_file(WALLET_FILE ".tmp", WALLET_FILE)) {
         perror(WALLET_FILE);
         unlink(WALLET_FILE ".tmp");
         return -1;
@@ -627,76 +635,24 @@ static int mailbox_quiet(uint32_t c, uint32_t a)
     return r;
 }
 
-// Write the blocks the monitor marked into file, in place; the whole chip (temp file, rename) if file does not
-// exist yet. live: the monitor is running, so it cleans core 1's cache first (a parked one already has).
-// Returns blocks written, or -1 on failure. Dirty marks are restored to retry failed blocks.
+static int clean_nand(void)
+{
+    return mailbox_quiet(N70CMD_CLEAN, 0);
+}
+
+static int read_nand_block(unsigned block, void *data)
+{
+    return io_mem_read(NULL, PL_NAND_BASE + block * PL_NAND_BLOCK, data, PL_NAND_BLOCK);
+}
+
 static int nand_sync(const char *file, int live)
 {
-    volatile uint8_t *d = (volatile uint8_t *)pa_ptr(PL_NAND_DIRTY_BASE);
-    static uint8_t buf[PL_NAND_BLOCK], todo[PL_NAND_BLOCKS];
-    uint32_t b, n = 0, bad = 0;
-    int fd;
-
     if (mrd(PL_NAND_SAVE_MARK) != N70_NSAVE_MAGIC)
         return 0;
-    if (access(file, F_OK)) {
-        char tmp[300];
-        snprintf(tmp, sizeof tmp, "%s.tmp", file);
-        for (b = 0; b < PL_NAND_BLOCKS; b++)
-            d[b] = 0;
-        __sync_synchronize();
-        if ((live && mailbox_quiet(N70CMD_CLEAN, 0)) || cmd_dump(PL_NAND_BASE, PL_NAND_SIZE, tmp))
-            return -1;
-        if (rename(tmp, file)) {
-            perror(file);
-            return -1;
-        }
-        printf("nand: saved the whole chip to %s\n", file);
-        return (int)PL_NAND_BLOCKS;
-    }
-    for (b = 0; b < PL_NAND_BLOCKS; b++) {
-        todo[b] = d[b];
-        if (todo[b]) {
-            d[b] = 0;
-            n++;
-        }
-    }
-    if (!n)
-        return 0;
-    __sync_synchronize();
-    fd = -1;
-    if (!(live && mailbox_quiet(N70CMD_CLEAN, 0)))
-        fd = open(file, O_WRONLY);
-    if (fd < 0) {
-        perror(file);
-        for (b = 0; b < PL_NAND_BLOCKS; b++)
-            if (todo[b])
-                d[b] = 1;
-        return -1;
-    }
-    for (b = 0; b < PL_NAND_BLOCKS; b++) {
-        if (!todo[b])
-            continue;
-        io_mem_read(NULL, PL_NAND_BASE + b * PL_NAND_BLOCK, buf, PL_NAND_BLOCK);
-        if (pwrite(fd, buf, PL_NAND_BLOCK, (off_t)b * PL_NAND_BLOCK) != (ssize_t)PL_NAND_BLOCK) {
-            d[b] = 1;
-            bad++;
-        }
-    }
-    int flush_failed = fsync(fd);
-    if (close(fd))
-        flush_failed = -1;
-    if (flush_failed) {
-        perror(file);
-        for (b = 0; b < PL_NAND_BLOCKS; b++)
-            if (todo[b])
-                d[b] = 1;
-        return -1;
-    }
-    if (bad)
-        printf("nand: %u blocks failed to write, kept for the next round\n", bad);
-    printf("nand: saved %u block%s\n", n - bad, n - bad == 1 ? "" : "s");
-    return bad ? -1 : (int)n;
+    int n = nand_commit(file, pa_ptr(PL_NAND_DIRTY_BASE), live ? clean_nand : NULL, read_nand_block);
+    if (n > 0)
+        printf("nand: saved %d blocks\n", n);
+    return n;
 }
 
 static uint32_t nand_dirty_count(void)
@@ -709,6 +665,19 @@ static uint32_t nand_dirty_count(void)
     return n;
 }
 
+// A failed save is tried again, but play goes on and its progress would be lost: say so, once a minute.
+static void save_failed(void)
+{
+    static time_t next;
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (now.tv_sec < next)
+        return;
+    next = now.tv_sec + 60;
+    osd_note(6000, "The phone can't be saved.\nIs the SD card full?");
+}
+
 // runs beside the guest: save once the set of changed blocks stops growing (the file server writes in bursts),
 // or after 30 s of steady writing; a final save when the monitor parks
 static int cmd_autosave(const char *file)
@@ -717,6 +686,7 @@ static int cmd_autosave(const char *file)
     uint32_t n, last = 0, age = 0, wgen = mrd(PL_WALLET_BASE + 4u), g;
     uint32_t kgen = mrd(N70_ST(clock_gen));
     time_t t;
+    struct timespec started, now;
     char core0[32], core[32];
 
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -725,6 +695,7 @@ static int cmd_autosave(const char *file)
         return 1;
     }
     core_name(core0, sizeof core0);
+    clock_gettime(CLOCK_MONOTONIC, &started);
     for (;;) {
         sleep(2);
         core_name(core, sizeof core);
@@ -749,15 +720,29 @@ static int cmd_autosave(const char *file)
             printf("monitor stopped, autosave ends %s", ctime(&t));
             return 0;
         }
+        // MiSTer got its time after the phone started: pass it on, as of the monitor's start, just before ours. The
+        // phone asks the user only if it has none by its second clock read (mon/ssi.c).
+        if (!mrd(N70_ST(clock_unix)) && (g = clock_now())) {
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            mwr(N70_ST(clock_unix), g - (uint32_t)(now.tv_sec - started.tv_sec));
+            printf("clock: MiSTer's time arrived %ld s after the phone started\n", (long)(now.tv_sec - started.tv_sec));
+        }
         // the wallet store: at once (a few writes, and its key must not be lost)
         if ((g = mrd(PL_WALLET_BASE + 4u)) != wgen) {
             t = time(0);
             printf("%.19s ", ctime(&t));
-            if (wallet_save() > 0)
+            int rc = wallet_save();
+            if (rc > 0)
                 wgen = g;
+            else if (rc < 0)
+                save_failed();
         }
-        if ((g = mrd(N70_ST(clock_gen))) != kgen && !clock_save())
-            kgen = g;
+        if ((g = mrd(N70_ST(clock_gen))) != kgen) {
+            if (!clock_save())
+                kgen = g;
+            else
+                save_failed();
+        }
         if (mrd(PL_NAND_SAVE_MARK) != N70_NSAVE_MAGIC)
             continue;
         n = nand_dirty_count() + (access(file, F_OK) ? 1u : 0u);
@@ -772,7 +757,8 @@ static int cmd_autosave(const char *file)
         }
         t = time(0);
         printf("%.19s ", ctime(&t));
-        nand_sync(file, 1);
+        if (nand_sync(file, 1) < 0)
+            save_failed();
         last = age = 0;
     }
 }
@@ -813,6 +799,8 @@ static void start_helper(const char *name, const char *argument)
         perror(name);
 }
 
+enum { START_BAD_SAVE = 3 };     // cmd_start: nand.raw or its journal is damaged, nothing was changed
+
 static int cmd_start(int argc, char **argv)
 {
     const char *mon = BIN_DIR "/n70mon.bin", *rom = NULL, *ape = NULL, *patch = NULL, *nand = NULL;
@@ -824,8 +812,7 @@ static int cmd_start(int argc, char **argv)
         rom = FW_DIR "/core.rom";
         ape = FW_DIR "/ape.bin";
         patch = FW_DIR "/n70patch.bin";
-        if (!access(NAND_FILE, R_OK))
-            nand = NAND_FILE;
+        nand = NAND_FILE;
         save = 1;
         card = 1;
         internet = 1;
@@ -884,6 +871,16 @@ static int cmd_start(int argc, char **argv)
     if (n70_mon_live(&g_io)) {
         printf("monitor already running (stop it first)\n");
         return 1;
+    }
+    // Never initialise fresh NAND over an unreadable image or a pending recovery.
+    if (nand && !strcmp(nand, NAND_FILE)) {
+        int present = nand_recover(nand);
+        if (present < 0) {
+            fprintf(stderr, "NAND recovery failed. Preserve nand.raw and its journal.\n");
+            return START_BAD_SAVE;
+        }
+        if (!present)
+            nand = NULL;
     }
     int attached = fpga && n70_core(0);
     if (attached) {
@@ -948,9 +945,9 @@ static int cmd_start(int argc, char **argv)
     }
     {
         // the phone's clock (UTC: the phone adds its own time zone): MiSTer's now, and the offset the phone last set.
-        // While MiSTer has no time yet (no RTC board, no network time) it sends 0 and the phone asks the user.
-        time_t t = time(0);
-        mwr(N70_ST(clock_unix), t >= 1735689600 ? (uint32_t)t : 0u);    // from 2025
+        // While MiSTer has no time yet (no RTC board, no network time) it sends 0 and the phone asks the user;
+        // cmd_autosave passes on a time that arrives later.
+        mwr(N70_ST(clock_unix), clock_now());
         mwr(N70_ST(clock_off), (uint32_t)clock_load());
     }
     if (attached && !n70_core(0)) {
@@ -1230,6 +1227,8 @@ static const char *watch_boot(struct timespec *started)
     snprintf(b, sizeof b, "boot %s (%d)", rc ? "failed" : "done", rc);
     watch_say(b);
     clock_gettime(CLOCK_MONOTONIC, started);
+    if (rc == START_BAD_SAVE)
+        return "The phone's saved data is\ndamaged. Put a backup of\nsaves/N70 back, then\nreload the core.";
     return rc ? "Starting the phone failed:\nsee /tmp/n70watch.log" : NULL;
 }
 
@@ -2245,15 +2244,8 @@ static int run(int argc, char **argv)
         return cmd_watch();
     if (!strcmp(c, "nandsave")) {
         const char *f = argc > 1 ? argv[1] : NAND_FILE;
-        char tmp[300];
-        snprintf(tmp, sizeof tmp, "%s.tmp", f);
-        // the chip lives in core 1's write-back cache: have the monitor clean it first
-        if (cmd_mailbox(N70CMD_CLEAN, 0) || cmd_dump(PL_NAND_BASE, PL_NAND_SIZE, tmp))
+        if (nand_commit(f, NULL, clean_nand, read_nand_block) < 0)
             return 1;
-        if (rename(tmp, f)) {
-            perror(f);
-            return 1;
-        }
         printf("saved %s\n", f);
         return 0;
     }

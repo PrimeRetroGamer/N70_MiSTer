@@ -100,7 +100,7 @@ struct n70st {
     uint32_t fpga;          // n70ctl: the N70 core is loaded, guest boot hands it the keypad and NAND pages
     uint32_t mmc_sectors;   // monitor: sectors of the currently inserted card
     uint32_t timer_wakes;   // physical FPGA timer interrupts received by the monitor
-    uint32_t clock_unix;    // n70ctl: MiSTer's UTC when it started the monitor, s since 1970 (0: unknown)
+    uint32_t clock_unix;    // n70ctl: MiSTer's UTC when it started the monitor, s since 1970 (0: none yet)
     int32_t clock_off;      // the phone's clock minus MiSTer's, s: n70ctl loads it from clock.txt; the monitor
     uint32_t clock_gen;     // changes it when the phone sets its clock and counts that here (n70ctl saves)
     uint32_t boot_opts;     // n70ctl: N70BOOT_* (read once, when the monitor patches the ROM)

@@ -458,8 +458,9 @@ always @(posedge clk) begin
         rpend  <= 1'b0;
         r_wait <= R_IDLE;
     end else if (rpend) begin
-        if (r_wait == R_TIMERS || (r_wait == R_PAGES && pages_rvalid) ||
-            (r_wait == R_NAND && (n_ack || core_reset))) begin
+        // a core reset drops the access in the device: it ends here, or core 1 would wait for it forever
+        if (core_reset || r_wait == R_TIMERS || (r_wait == R_PAGES && pages_rvalid) ||
+            (r_wait == R_NAND && n_ack)) begin
             rpend  <= 1'b0;
             r_wait <= R_IDLE;
             rvalid <= 1'b1;

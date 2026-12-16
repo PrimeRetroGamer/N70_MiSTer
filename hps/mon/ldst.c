@@ -232,6 +232,8 @@ static int do_block(struct ctx *c, const struct blk *b)
     base = reg(c, c->mode, b->rn);
     end = b->up ? base + bytes : base - bytes;
     start = b->up ? base + (b->pre ? 4u : 0u) : end + (b->pre ? 0u : 4u);
+    if (align_fault(c, start, 4))
+        return LDST_FAULT;
     start &= ~3u;
 
     for (i = 0; i < 16; i++) {

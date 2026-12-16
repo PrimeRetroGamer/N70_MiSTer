@@ -173,12 +173,27 @@ F12 opens the MiSTer menu.
 
 |File|What it holds|
 |-|-|
-|`nand.raw`|The C: drive: settings and installed applications. Delete it to start from a factory-fresh phone.|
+|`nand.raw`|The C: drive: settings and installed applications. Keep the original 66 MiB raw format. Recover any pending journal before replacing this file.|
 |`clock.txt`|The phone's clock.|
 |`wallet.bin`|The key installed Java games are licensed with.|
 
-After saving in a game or changing a setting, wait a few seconds before you
-switch cores or power off.
+### Internal storage recovery
+
+Existing `nand.raw` files need no conversion. During normal saves only changed 16,896-byte
+blocks are written. The controller writes a temporary redo log, flushes it, renames it to
+`nand.raw.wal` and syncs the directory before updating the image. It flushes the image
+before removing the journal. Initial creation and manual `nandsave` exports write a full image.
+
+At boot a published journal is validated and replayed before loading the phone. A damaged
+journal, a journal without its image, or a wrong-sized image blocks startup. Preserve the
+entire save folder for diagnosis. The unpublished `nand.raw.wal.tmp` is never replayed.
+Never mix an image with a journal from a different snapshot. Before downgrading, finish
+recovery with this version and check that no `nand.raw.wal` remains. Older builds ignore it.
+
+The journal CRC covers one batch, not the existing filesystem. Keep independent backups.
+Updates still in guest memory can be lost on a sudden core change or power cut. For a
+controlled shutdown run `n70ctl stop` while the N70 core is still active and check for
+success before switching. The clock, wallet and memory card have separate save paths.
 
 **The memory card (E:)** is the folder `/media/fat/games/N70/memcard`:
 

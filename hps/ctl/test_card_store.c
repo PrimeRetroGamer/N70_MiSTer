@@ -97,12 +97,12 @@ static void guest_create(struct card_store *c, uint32_t cluster, const char *ali
     assert(!card_write(c, ROOT, 1, root));
 }
 
-// Power cuts: a child process ends at its Nth fsync, the last thing it does.
+// Power cuts: a child process ends at its Nth syncfs, the last thing it does.
 static int cut_after;
 
-int fsync(int fd)
+int syncfs(int fd)
 {
-    int rc = (int)syscall(SYS_fsync, fd);
+    int rc = (int)syscall(SYS_syncfs, fd);
     if (cut_after && !--cut_after)
         _exit(7);
     return rc;

@@ -8,13 +8,12 @@
 // and so every Java image is EColor16MU, whose rows are exactly w words. An odd-width image would be drawn
 // sheared by 1 px per row and its last rows would overrun the next cell of FbServ's bitmap heap. The patch makes
 // the rounding 'w + (w & 0)'. The VM is loaded wherever there is room, always at page offset 0x7A0, and again
-// after it has been unloaded, so the monitor checks offset 0x7A0 of every guest RAM page for the 16 bytes and
-// patches what it finds: 1024 pages a tick, so the guest's tick ISR is never late, and the whole RAM about
-// every 0.17 s, before a starting MIDlet draws its first image.
+// after it has been unloaded. The loader syncs the I-cache after it copied an image in and before any of it runs:
+// then, and only then, every guest RAM page is checked for the 16 bytes and the other patches here (jfix_all).
 #define JFIX_OFF 0x7A0u
 #define JFIX_STRIDE_WORD 0x20006861u
 static const uint32_t g_jfix_old[4] = { 0x9C336020u, 0x20016861u, 0x18404008u, 0x46489001u };
-static uint32_t g_jfix_n, g_jfix_pa, g_jfix_t;
+static uint32_t g_jfix_n;
 
 // 5.1003 midp2: immediately after its stock UniversalTime() call returns a
 // TTime on the stack and before the VM converts microseconds to milliseconds.
@@ -938,35 +937,16 @@ void jfix_range(uint32_t va, uint32_t len)
             jfix_page(h + JFIX_OFF, jit_off);
         }
     }
-    g_jfix_hits[1] += g_jfix_n + g_jit_patches - c;
+    g_jfix_hits[0] += g_jfix_n + g_jit_patches - c;
 }
 
-// EKA1's whole-I-cache helper also runs during CLDC HotSpot's compiled-code
-// publication. Recognize the VM's Thumb IMB_Range wrapper and check that this
-// instance already has its launch-time stride patch. The wrapper's return
-// address identifies the image even when Symbian loads it at a different VA.
-static int jfix_running_vm_sync(uint32_t pc)
+// Who syncs the whole I-cache: EKA1's loader, from ROM, after it loaded an image; or a RAM-loaded library that made
+// code itself, above all the Java VM's JIT for every compiled method. The second kind loads no image to patch.
+static int jfix_image_sync(void)
 {
-    const uint32_t wrapper_return = 0x9B899u;
-    const uint32_t stride_site = 0x627A0u;
-    int ok = 1;
-
-    if (pc != 0x50012CA4u || g_jaud_fresh)
-        return 0;
-    uint32_t lr = gr_get(MODE_USR, 14);
-    if ((lr & 0xFFFu) != (wrapper_return & 0xFFFu) || lr < wrapper_return)
-        return 0;
-    uint32_t vm = lr - wrapper_return;
-    return gva_rd32(lr - 9u, &ok) == 0x1841B500u &&
-           gva_rd32(lr - 5u, &ok) == 0xFFD6F01Cu &&
-           gva_rd32(lr - 1u, &ok) == 0x4700BC01u &&
-           gva_rd32(vm + stride_site, &ok) == g_jfix_old[0] &&
-           gva_rd32(vm + stride_site + 4u, &ok) == JFIX_STRIDE_WORD &&
-           gva_rd32(vm + stride_site + 8u, &ok) == g_jfix_old[2] &&
-           gva_rd32(vm + stride_site + 12u, &ok) == g_jfix_old[3] && ok;
+    return gr_get(MODE_USR, 14) >> 28 != 0xFu;      // the caller's return address: RAM-loaded code runs at 0xFxxxxxxx
 }
 
-// Firmware and other callers retain the full search, including VM launch.
 void jfix_all(void)
 {
     uint32_t pa, c = g_jfix_n + g_jit_patches, k;
@@ -983,33 +963,26 @@ void jfix_all(void)
         if (!g_jaud_fresh)
             break;
     }
-    g_jfix_hits[2] += g_jfix_n + g_jit_patches - c;
+    g_jfix_hits[1] += g_jfix_n + g_jit_patches - c;
 }
 
 static uint32_t g_jfix_last;
-
 void guest_fix_tick(void)
 {
-    uint32_t pa, end, c, t0 = gt_lo();
+    static int jit_was_off;
+    uint32_t t0 = gt_lo(), osd;
+    int jit_off;
 
     // once per 10 ms: mon_tick runs at every device event, far more often than that
     if (t0 - g_jfix_last < 2000000u)
         return;
     g_jfix_last = t0;
     midi_reap();
-    if (g_jfix_pa < PL_SDRAM_BASE || g_jfix_pa >= PL_SDRAM_BASE + PL_SDRAM_SIZE)
-        g_jfix_pa = PL_SDRAM_BASE + JFIX_OFF;
-    end = g_jfix_pa + 1024u * 0x1000u;
-    if (end > PL_SDRAM_BASE + PL_SDRAM_SIZE)
-        end = PL_SDRAM_BASE + PL_SDRAM_SIZE;
-    uint32_t osd = dev_osd();
+    osd = dev_osd();
     javaclock_sync(osd);
-    int jit_off = (osd & N70C_OPT_JIT_OFF) != 0;
-    c = g_jfix_n + g_jit_patches;
-    for (pa = g_jfix_pa; pa < end; pa += 0x1000u)
-        jfix_page(pa, jit_off);
-    g_jfix_hits[0] += g_jfix_n + g_jit_patches - c;
-    g_jfix_pa = pa;
-    if (++g_jfix_t <= 3u)
-        logt("java: stride scan of 1024 pages took %u us", (gt_lo() - t0) / 200u);
+    // JIT switched off in the menu: the launcher image may be in RAM already, with no load to come
+    jit_off = (osd & N70C_OPT_JIT_OFF) != 0;
+    if (jit_off && !jit_was_off)
+        jfix_all();
+    jit_was_off = jit_off;
 }

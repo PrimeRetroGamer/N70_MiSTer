@@ -22,7 +22,7 @@ module n70_bridge_video_tb;
     wire [28:0] copy_src, copy_dst;
     wire [15:0] copy_length;
     reg copy_busy = 0, finish_copy = 0;
-    integer published = 0;
+    integer published = 0, page, delay;
 
     n70_bridge bridge (
         .clk(clk), .reset(reset), .core_reset(core_reset),
@@ -211,7 +211,20 @@ module n70_bridge_video_tb;
         release bridge.n_ack;
         start_read(30'h00100000);
         if (!rvalid || rdata !== 32'h4E373043) $fatal(1, "bridge did not resume after reset");
-        $display("PASS frame-ready, phone restart, and stock reset during stalled NAND reads and writes");
+        // a device page or timer answers some cycles after it took the read: a reset in any of them must not lose it
+        repeat (4200) @(negedge clk);
+        for (page = 0; page < 4; page = page + 1)
+            for (delay = 0; delay < 6; delay = delay + 1) begin
+                start_read(page == 0 ? 30'h000EC000 : page == 1 ? 30'h000E0000 :
+                           page == 2 ? 30'h000E1000 : 30'h000B1000);
+                repeat (delay) @(negedge clk);
+                core_reset = 1;
+                repeat (8) @(negedge clk);
+                if (bridge.rpend) $fatal(1, "core reset %0d cycles into a read of page %0d lost it", delay, page);
+                core_reset = 0;
+                repeat (2) @(negedge clk);
+            end
+        $display("PASS frame-ready, phone restart, and stock reset during device reads and stalled NAND writes");
         $finish;
     end
     initial begin

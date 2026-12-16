@@ -403,6 +403,9 @@ static uint32_t g_ptpg[PT_PAGES / 32u], g_ptdirty[PT_PAGES / 32u], g_pt_new;
 // window is open, and at the flush after it closed. Pages whose shadow entry was evicted from the
 // watch list may stay writable: those are checked at every flush (g_ptevict)
 static uint32_t g_ptmgr[PT_PAGES / 32u], g_ptevict[PT_PAGES / 32u];
+// a bit per word of the three maps above that may be non-zero: a flush looks only at those words
+#define PT_WORDS (PT_PAGES / 32u)
+static uint32_t g_pt_any[(PT_WORDS + 31u) / 32u];
 static int g_sw_open;
 static uint16_t g_pt_mb[PL_SDRAM_SIZE >> 20];
 static uint32_t g_pool_base[PL_L2POOL_N];   // guest coarse table a pool table mirrors (0: from a section)
@@ -454,6 +457,13 @@ static int pt_maybe_written(uint32_t pa)
     return (int)((g_ptdirty[w] | g_ptmgr[w] | g_ptevict[w]) >> b & 1u);
 }
 
+// set the bit of the page at SDRAM offset o in one of the three maps
+static void pt_flag(uint32_t *map, uint32_t o)
+{
+    map[o >> 17] |= 1u << (o >> 12 & 31u);
+    g_pt_any[o >> 22] |= 1u << (o >> 17 & 31u);
+}
+
 static int pt_page(uint32_t pa)
 {
     uint32_t o = pa - PL_SDRAM_GPA;
@@ -482,7 +492,7 @@ static void pt_mgr_(uint32_t gpa, uint32_t why)
 
     if (!(b[o >> 17] >> (o >> 12 & 31u) & 1u))
         g_mgr_why[why]++;
-    b[o >> 17] |= 1u << (o >> 12 & 31u);
+    pt_flag(b, o);
 }
 
 static void pt_note(volatile uint32_t *pte, uint32_t page, uint32_t gpa, uint32_t dom)
@@ -523,7 +533,6 @@ static uint32_t g_dw_pc[8], g_dw_n[8], g_dw_dacr[8];
 // pages and the array's pages can have been written behind the write protection; anything else in a Manager
 // domain stays as checked as before.
 #define SW_OPEN   0x50013d28u
-#define SW_CLOSE  0x50013ea0u
 static const uint32_t g_sw_code[][2] = {   // the stores of the helpers that run in the window, the IRQ entry
     { 0x50013f2cu, 0xE78A300Bu }, { 0x50013f30u, 0xE789200Bu }, { 0x50013f40u, 0xE48A3004u },
     { 0x50013f44u, 0xE4891004u }, { 0x50013f8cu, 0xE489B004u }, { 0x50013ff8u, 0xE787300Bu },
@@ -647,7 +656,7 @@ static void sw_mark(void)
     for (k = 0; k < g_sw_npg; k++)
         if (pt_page(g_sw_pg[k])) {
             o = g_sw_pg[k] - PL_SDRAM_GPA;
-            g_ptdirty[o >> 17] |= 1u << (o >> 12 & 31u);
+            pt_flag(g_ptdirty, o);
         }
 }
 
@@ -663,7 +672,7 @@ static void pt_mgr_now(void)
     for (k = 0; k < g_ptp_n; k++)
         if ((dacr >> (2u * g_ptp[k].dom) & 3u) == 3u) {
             o = g_ptp[k].gpa - PL_SDRAM_GPA;
-            g_ptmgr[o >> 17] |= 1u << (o >> 12 & 31u);
+            pt_flag(g_ptmgr, o);
         }
 }
 
@@ -738,8 +747,10 @@ static void shadow_drop_all_(void)
         pb_remove(i);
         g_pool_ref[i] = 0;
     }
-    for (i = 0; i < PT_PAGES / 32u; i++)
+    for (i = 0; i < PT_WORDS; i++)
         g_ptdirty[i] = g_ptmgr[i] = g_ptevict[i] = 0;
+    for (i = 0; i < sizeof g_pt_any / sizeof g_pt_any[0]; i++)
+        g_pt_any[i] = 0;
     g_sw_open = 0;
     g_ptp_n = 0;
     g_pt_new = 0;
@@ -841,13 +852,16 @@ static uint32_t pt_page_check(uint32_t gpa, uint32_t ttb, int protect)
     // L1 entries in the page
     uint32_t ts = pf_t0();
     if (gpa - ttb < 0x4000u) {
-        uint32_t j0 = (gpa - ttb) >> 2;
+        uint32_t j0 = (gpa - ttb) >> 2, cur;
+        const volatile uint32_t *gl1 = (const volatile uint32_t *)MON_VA_OF(gpa_host(gpa)) - j0;
         for (j = j0; j < j0 + 1024u; j += 32u) {
             uint32_t t = g_touched[j / 32u];
             while (t) {
                 uint32_t bb = (uint32_t)__builtin_ctz(t);
                 t &= t - 1u;
-                changed |= l1_check(j + bb);
+                cur = gl1[j + bb];
+                if (cur != g_gl1[j + bb] || (cur & 3u) == 3u)   // nearly all are unchanged
+                    changed |= l1_check(j + bb);
             }
         }
     }
@@ -883,9 +897,44 @@ void guest_pt_audit(uint32_t on)
     logf("pt audit %s (%u missed changes so far)", on ? "on" : "off", g_pt_audit_hits);
 }
 
+// the pages of map word w: those marked since the last flush are checked; the first 32 go to pg, for one protect
+// pass over all of them (beyond that each is protected here)
+static uint32_t pt_word_check(uint32_t w, uint32_t ttb, uint32_t *pg, uint32_t *npg)
+{
+    uint32_t m0 = g_ptdirty[w] | g_ptmgr[w] | g_ptevict[w];
+    uint32_t m, gpa, changed = 0;
+
+    for (m = m0; m; m &= m - 1u) {
+        gpa = PL_SDRAM_GPA + ((w * 32u + (uint32_t)__builtin_ctz(m)) << 12);
+        changed |= pt_page_check(gpa, ttb, *npg >= 32u);
+        if (*npg < 32u)
+            pg[*npg] = gpa;
+        ++*npg;
+    }
+    g_ptdirty[w] = g_ptmgr[w] = 0;
+    if (g_ptevict[w])
+        g_pt_any[w / 32u] |= 1u << (w & 31u);     // stays: checked at every flush
+    if (g_pt_audit)
+        for (m = g_ptpg[w] & ~m0; m; m &= m - 1u) {
+            gpa = PL_SDRAM_GPA + ((w * 32u + (uint32_t)__builtin_ctz(m)) << 12);
+            uint32_t r = pt_page_check(gpa, ttb, 1);
+            if (r) {
+                changed = 1;
+                g_pt_audit_hits++;
+                if (g_pt_audit_logged < 64u) {
+                    g_pt_audit_logged++;
+                    logf("pt audit: %s in %08x (pc %08x dacr %08x ttb %08x sw %d)",
+                         r & 1u ? "missed change" : "writable, not dirty", gpa,
+                         ST->guest_pc, g_cp.dacr, ttb, g_sw_open);
+                }
+            }
+        }
+    return changed;
+}
+
 static void shadow_revalidate(void)
 {
-    uint32_t w, m, m0, gpa, ttb = g_cp.ttbr & 0xFFFFC000u, changed = 0, pg[32], npg, k;
+    uint32_t w, s, any, ttb = g_cp.ttbr & 0xFFFFC000u, changed = 0, pg[32], npg, k;
 
     if (!(g_cp.control & 1u) || g_pt_new) {
         shadow_drop_all();
@@ -894,31 +943,14 @@ static void shadow_revalidate(void)
     g_pass++;
     g_st_reval++;
     npg = 0;
-    for (w = 0; w < PT_PAGES / 32u; w++) {
-        m0 = g_ptdirty[w] | g_ptmgr[w] | g_ptevict[w];
-        for (m = m0; m; m &= m - 1u) {
-            gpa = PL_SDRAM_GPA + ((w * 32u + (uint32_t)__builtin_ctz(m)) << 12);
-            changed |= pt_page_check(gpa, ttb, npg >= 32u);
-            if (npg < 32u)
-                pg[npg] = gpa;
-            npg++;
+    for (s = 0; s < sizeof g_pt_any / sizeof g_pt_any[0]; s++) {
+        any = g_pt_audit ? ~0u : g_pt_any[s];
+        g_pt_any[s] = 0;
+        for (; any; any &= any - 1u) {
+            w = s * 32u + (uint32_t)__builtin_ctz(any);
+            if (w < PT_WORDS)
+                changed |= pt_word_check(w, ttb, pg, &npg);
         }
-        g_ptdirty[w] = g_ptmgr[w] = 0;
-        if (g_pt_audit)
-            for (m = g_ptpg[w] & ~m0; m; m &= m - 1u) {
-                gpa = PL_SDRAM_GPA + ((w * 32u + (uint32_t)__builtin_ctz(m)) << 12);
-                uint32_t r = pt_page_check(gpa, ttb, 1);
-                if (r) {
-                    changed = 1;
-                    g_pt_audit_hits++;
-                    if (g_pt_audit_logged < 64u) {
-                        g_pt_audit_logged++;
-                        logf("pt audit: %s in %08x (pc %08x dacr %08x ttb %08x sw %d)",
-                             r & 1u ? "missed change" : "writable, not dirty", gpa,
-                             ST->guest_pc, g_cp.dacr, ttb, g_sw_open);
-                    }
-                }
-            }
     }
     // every page was checked now: from here on only pages whose domain is Manager in the DACR in force can be
     // written behind the protection (per page: one domain that is always Manager must not keep the others in)
@@ -1021,7 +1053,7 @@ static void shadow_drop_mva(uint32_t va)
 
 static void __attribute__((noreturn)) gfatal(uint32_t kind, uint32_t a, uint32_t b);
 
-enum { F_OK = 0, F_IO = 1, F_FAULT = 2 };
+enum { F_OK = 0, F_IO = 1, F_FAULT = 2, F_EMUL = 3 };
 
 // make va accessible natively, or say why not; *fsr gets the guest FSR for F_FAULT, *pa the guest PA for F_IO
 // Guest pages that are not write-back (C and B both set) there: the ARM926 kernel writes code into them (SecPdd's
@@ -1047,11 +1079,20 @@ static int shadow_fill(uint32_t va, int write, int user, int exec, uint32_t *fsr
     if (host == G_NONE && !dev_fpga_page(w.pa))
         return F_IO;
     ap = native_ap(&w);
-    if (ap == 8u || !w.uniform)
+    if (ap == 8u || (!w.uniform && exec))
         gfatal(N70_FK_SHADOW, va, w.ap | w.uniform << 8);
+    if (!w.uniform)
+        return F_EMUL;      // the 1 KB subpages differ in access, which the A9 cannot map: each data access traps
     if (in_window(va))
         gfatal(N70_FK_WINDOW, va, w.pa);
     wx = host != G_NONE && w.cb != 3u;
+    if (wx && w.dmode == 3u && (g_cp.control & 1u) && va >> 20 != 0x410u) {
+        static uint32_t n;
+        // the A9 ignores execute-never in a Manager domain: code written there would run uncleaned. The only such
+        // pages seen are the kernel's page tables and their info array (0x410xxxxx), which never run
+        if (n++ < 8u)
+            logf("wx: page %08x (pa %08x, cb %u) is in Manager domain %u", va, w.pa, w.cb, w.dom);
+    }
     if (g_cp.control & 1u) {
         pt_mark((g_cp.ttbr & 0xFFFFC000u) + (va >> 20) * 4u);
         if ((w.l1 & 3u) == 1u)
@@ -1124,7 +1165,7 @@ static int shadow_fill(uint32_t va, int write, int user, int exec, uint32_t *fsr
         if (host != G_NONE && pt_page(w.pa)) {
             uint32_t o = (w.pa & ~0xFFFu) - PL_SDRAM_GPA;
             if (write)
-                g_ptdirty[o >> 17] |= 1u << (o >> 12 & 31u);
+                pt_flag(g_ptdirty, o);
             else
                 page |= 0x200u;
             pt_note(&t[va >> 12 & 0xFFu], page, w.pa & ~0xFFFu, w.dom);
@@ -1220,6 +1261,8 @@ static uint32_t ld_mem(void *c, uint32_t va, unsigned size, int write, int user,
     }
     // RAM (unaligned access emulation, or an I/O instruction that also touches RAM): byte at a time
     if (write) {
+        if (pt_page(pa))
+            pt_flag(g_ptdirty, pa - PL_SDRAM_GPA);
         for (i = 0; i < size; i++)
             *(volatile uint8_t *)MON_VA_OF(gpa_host(pa + i)) = (uint8_t)(*data >> (8u * i));
     } else {
@@ -1330,17 +1373,16 @@ static void publish_mmu(void)
 }
 
 static uint32_t gva_rd32(uint32_t va, int *ok);
-static uint32_t guest_fetch(uint32_t pc, int thumb, int *ok);
 static uint32_t code_host(uint32_t pc);
 static void code_write(uint32_t host, uint32_t insn);
-static int shadow_fill(uint32_t va, int write, int user, int exec, uint32_t *fsr, uint32_t *pa);
 
 // The guest's abort handling runs in abort mode (EKA1: the handler, then its exception dispatch with IRQs on),
 // and uses lr_abt as a working register: a pointer in the handler, the return address in leaf functions. Every
 // monitor trap that is itself an abort (a shadow fill, a CP15 BKPT) taken then would overwrite the guest's
 // lr_abt and spsr_abt. So before the guest handler runs: the whole address
 // space goes into the shadow tables (no fills on the way), the handlers' FSR/FAR reads run natively from the A9's
-// DFSR/DFAR (set to the guest's values here; no BKPT), and any abort-mode trap left is logged.
+// DFSR/DFAR (set to the guest's values here; no BKPT), and any abort-mode trap left is logged. An interrupt taken
+// in the handler is part of it: EKA1's IRQ entry and exit write the DACR, so CP15 traps by SMC too (smc_patch).
 static uint32_t g_abt_native, g_abt_entries, g_abt_traps;
 
 static uint32_t abt_handler(uint32_t vec)
@@ -1438,9 +1480,12 @@ static uint32_t forward_abort(uint32_t fsr, uint32_t far, int pabt)
 {
     uint32_t c = ++ST->traps[pabt ? N70T_GPABT : N70T_GDABT];
 
-    g_cp.fsr = fsr;
-    if (!pabt)
+    if (pabt) {
+        g_cp.ifsr = fsr;
+    } else {
+        g_cp.fsr = fsr;
         g_cp.far = far;
+    }
     g_abt_entries++;
     if (!g_abt_native && (g_cp.control & 1u)) {
         g_abt_native = 1;
@@ -1512,11 +1557,9 @@ static int guest_insn(uint32_t va, uint32_t *insn)
 // profile: count and time of each CP15 action kind, logged with prof (guest_cp15_stats)
 static uint32_t g_cpk_n[24], g_cpk_t[24];
 
-// Patches by discovery path: periodic scan, range sync, or whole I-cache sync.
-static uint32_t g_jfix_hits[3], g_imball_n, g_imball_t, g_imball_scans, g_imball_vm_syncs;
-static int jaud_install_on(void);
-static int jfix_opts(void);
-static int jfix_running_vm_sync(uint32_t pc);
+// Patches by discovery path: range sync, or search of all RAM (whole I-cache sync, JIT switched off).
+static uint32_t g_jfix_hits[2], g_imball_n, g_imball_t, g_imball_scans;
+static int jfix_image_sync(void);
 static uint32_t g_imblog;          // N70CMD_IMBLOG (below)
 
 static uint32_t g_site_n[256], g_site_pc[256];
@@ -1629,10 +1672,10 @@ static void cp15_apply_(uint32_t k, uint32_t a, uint32_t pc)
         case CP15_ACT_CLEAN_INV_D_ALL:
         case CP15_ACT_CLEAN_D_SW:
         case CP15_ACT_CLEAN_INV_D_SW:
-            // the ARMv5 kernel cleans its VIVT D-cache on process switches. The A9's caches are physical and every
-            // device model runs on this core, so nothing needs cleaning or invalidating here. Code the guest writes
-            // reaches the instruction fetch through the clean every I-cache invalidate does (IMB_ALL), or, written
-            // through a non-cacheable guest mapping, through the W^X flip in shadow_fill
+            // the A9's caches are physical and every device model runs on this core, so data needs no cleaning. Code
+            // does: after this the ARM926 may run what it wrote, with an I-cache invalidate only if it had fetched
+            // there before. (Written through a non-cacheable guest mapping, code needs no clean: shadow_fill's W^X flip)
+            dcache_clean_all();
             break;
         case CP15_ACT_IMB_MVA:
             // one I-cache line (Symbian's IMB_Range loops over every line, after cleaning each D line): clean
@@ -1654,15 +1697,11 @@ static void cp15_apply_(uint32_t k, uint32_t a, uint32_t pc)
                 guest_user_sample(u, 0);
                 logf("imb all at %08x lr %08x sp %08x", pc, u[0], u[1]);
             }
-            if (jfix_opts() || jaud_install_on()) {
-                if (jfix_running_vm_sync(pc)) {
-                    g_imball_vm_syncs++;
-                } else {
-                    uint32_t t = gt_lo();
-                    g_imball_scans++;
-                    jfix_all();
-                    g_imball_t += gt_lo() - t;
-                }
+            if (jfix_image_sync()) {
+                uint32_t t = gt_lo();
+                g_imball_scans++;
+                jfix_all();
+                g_imball_t += gt_lo() - t;
             }
             dcache_clean_all();
             MCR15(0, 7, 5, 0, 0);
@@ -1732,9 +1771,8 @@ static const uint32_t g_range_loop[3] = { 0x20800002u, 0x8AFFFFFBu, 0xE1A0F00Eu 
 void guest_imb_log(uint32_t n)
 {
     if (n >> 31) {
-        logf("imb: %u whole cache syncs, %u us scanning; java patches by tick %u, range %u, whole %u",
-             g_imball_n, g_imball_t / 200u, g_jfix_hits[0], g_jfix_hits[1], g_jfix_hits[2]);
-        logf("imb: RAM searches %u, running VM syncs without search %u", g_imball_scans, g_imball_vm_syncs);
+        logf("imb: %u whole cache syncs, %u RAM searches for loaded images in %u us; java patches by range sync %u, "
+             "by search %u", g_imball_n, g_imball_scans, g_imball_t / 200u, g_jfix_hits[0], g_jfix_hits[1]);
         return;
     }
     g_imblog = n;
@@ -1921,18 +1959,23 @@ static void swt_rec(uint32_t pc)
         logf("swtrace: %u switches recorded", g_swt_i);
 }
 
+static void smc_patch(uint32_t pc, uint32_t gm);
+
 static uint32_t cp15_trap(uint32_t pc, uint32_t word)
 {
     uint32_t idx, orig, gm = g_f->spsr & 0x1Fu, rd, rdv, was_on, was_off_ok;
     struct cp15_result r;
     struct gw w;
 
-    if ((word & 0xFFF000F0u) != 0xE1200070u)
+    // in User mode a BKPT is only a program's own breakpoint: CP15 is the kernel's
+    if ((word & 0xFFF000F0u) != 0xE1200070u || gm == MODE_USR)
         return G_NONE;
     idx = (word >> 4 & 0xFFF0u) | (word & 0xFu);
     if (idx >= g_npatch)
         return G_NONE;
     orig = g_patch[idx].orig;
+    if (g_trap_mode == MODE_ABT)
+        smc_patch(pc, gm);      // before it runs: it may switch the MMU
     if (g_prof && idx < 256u) {
         g_site_n[idx]++;
         g_site_pc[idx] = pc;
@@ -1941,6 +1984,20 @@ static uint32_t cp15_trap(uint32_t pc, uint32_t word)
         swt_rec(pc);
     rd = orig >> 12 & 15u;
     rdv = rd == 15u ? pc + 8u : gr_get(gm, rd);
+    // 'mcr p15, 0, Rd, c3, c0, 0': every thread switch writes the DACR twice, nearly always with the value it
+    // has. That changes nothing: the watched pages in its Manager domains were marked when the value came into
+    // force or when they were noted (pt_dacr, pt_note). Only the process switch window needs each write.
+    if ((orig & 0xFFFF0FFFu) == 0xEE030F10u && (g_cp.control & 1u)) {
+        ST->traps[N70T_CP15]++;
+        if (rdv != g_cp.dacr || g_sw_open || pc == SW_OPEN) {
+            r.nact = 1;
+            r.act[0].kind = CP15_ACT_SET_DACR;
+            r.act[0].arg = 0;
+            g_cp.dacr = rdv;
+            cp15_apply(&r, pc);
+        }
+        return pc + 4u;
+    }
     // MMU off: the ARM926 runs the next instructions from its prefetch (typically 'nop; mov pc, rPhys'), so
     // continue at the physical address the next pc had
     was_on = g_cp.control & 1u;
@@ -2079,6 +2136,8 @@ static uint32_t emulate_insn(uint32_t pc, int thumb, uint32_t insn, int smc)
 // uses; vectors.S smc_stub) and is emulated from a table by the instruction's guest PA (the bootstrap runs the
 // same words at their PA before the MMU is on) from then on. Only core.rom: read-only to the guest,
 // never copied or reused as data. SMC is undefined in User mode: trap_und_c puts the original back there.
+// The CP15 instructions (a BKPT from guest_boot, a prefetch abort) change over the same way at their first trap:
+// their table entry is that BKPT.
 #define SMC_N 1024u
 static uint32_t g_smc_pc[SMC_N], g_smc_orig[SMC_N], g_smc_n;     // g_smc_pc: guest PA
 
@@ -2129,7 +2188,7 @@ static void smc_patch(uint32_t pc, uint32_t gm)
     dsb();
     isb();
     if (g_smc_n <= 8u || !(g_smc_n & (g_smc_n - 1u)))
-        logt("I/O instruction at %08x (pa %08x, %08x) traps by SMC (%u sites)", pc, w.pa, insn, g_smc_n);
+        logt("instruction at %08x (pa %08x, %08x) traps by SMC (%u sites)", pc, w.pa, insn, g_smc_n);
 }
 
 static void smc_unpatch(uint32_t pc)
@@ -2144,7 +2203,7 @@ static void smc_unpatch(uint32_t pc)
     MCR15(0, 7, 5, 6, 0);
     dsb();
     isb();
-    logf("I/O instruction at %08x: SMC taken back", pc);
+    logf("instruction at %08x: SMC taken back", pc);
 }
 
 // EKA1's register accessors ('ldr r0, [r0]; mov pc, lr' and friends in ekern) are shared by every driver, so
@@ -2187,7 +2246,7 @@ static int smc_fpga_fast(uint32_t pc, uint32_t insn)
 
 uint32_t trap_smc_c(struct frame *f)
 {
-    uint32_t i0 = pf_i0(), t0 = pf_t0(), pc = f->lr - 4u, pa, i, r;
+    uint32_t i0 = pf_i0(), t0 = pf_t0(), pc = f->lr - 4u, pa, i, r, next;
 
     g_f = f;
     g_trap_mode = 0x16u;        // Monitor mode: none of the guest's banked registers is in the frame
@@ -2197,6 +2256,16 @@ uint32_t trap_smc_c(struct frame *f)
     i = smc_slot(pa);
     if (i >= SMC_N || g_smc_pc[i] != pa || !g_smc_orig[i])
         gfatal(N70_FK_EMUL, pc, 0x5AC1);
+    next = cp15_trap(pc, g_smc_orig[i]);
+    if (next != G_NONE) {
+        f->lr = next;
+        irq_sync(pc, f->spsr);
+        pf_add(PF_PCP15, t0);
+        if (g_prof == N70_PROF_FRAME)
+            frame_profile_finish();
+        pf_iadd(i0);
+        return 0;
+    }
     r = smc_fpga_fast(pc, g_smc_orig[i]) ? 0 : emulate_insn(pc, 0, g_smc_orig[i], 1);
     irq_sync(pc, f->spsr);
     pf_add(PF_DIO, t0);
@@ -2410,7 +2479,15 @@ static void window_fault(const char *k, uint32_t fsr, uint32_t far, uint32_t pc,
 
 uint32_t g_pf_t[PF_N], g_pf_n[PF_N], g_pf_c[PF_N];
 
-// a monitor trap taken while the guest was in abort mode: its lr_abt and spsr_abt are lost (see forward_abort)
+// the guest is in its abort handling: in abort mode, or in an interrupt taken there
+static uint32_t in_abt(uint32_t spsr)
+{
+    uint32_t m = spsr & 0x1Fu;
+
+    return m == MODE_ABT || (m == MODE_IRQ && (bank_spsr(MODE_IRQ) & 0x1Fu) == MODE_ABT);
+}
+
+// a monitor trap by an abort taken then: the guest's lr_abt and spsr_abt are lost (see forward_abort)
 static void abt_mode_trap(const char *what, uint32_t pc, uint32_t r)
 {
     g_abt_traps++;
@@ -2426,7 +2503,7 @@ static void abt_mode_trap(const char *what, uint32_t pc, uint32_t r)
 uint32_t trap_dabt_c(struct frame *f)
 {
     uint32_t i0 = pf_i0(), t0 = pf_t0(), io = ST->traps[N70T_IO], fill = ST->traps[N70T_FILL];
-    uint32_t abt = (f->spsr & 0x1Fu) == MODE_ABT, pc = f->lr - 8u;
+    uint32_t abt = in_abt(f->spsr), pc = f->lr - 8u;
     uint32_t r = dabt(f), ts = pf_t0();
 
     if (abt)
@@ -2443,7 +2520,7 @@ uint32_t trap_dabt_c(struct frame *f)
 uint32_t trap_pabt_c(struct frame *f)
 {
     uint32_t i0 = pf_i0(), t0 = pf_t0(), cp = ST->traps[N70T_CP15];
-    uint32_t abt = (f->spsr & 0x1Fu) == MODE_ABT, pc = f->lr - 4u;
+    uint32_t abt = in_abt(f->spsr), pc = f->lr - 4u;
     uint32_t r = pabt(f);
 
     if (abt)
@@ -3164,6 +3241,26 @@ static int und_ldm(struct frame *f, uint32_t pc, uint32_t insn, uint32_t *ret)
     }
 }
 
+// The guest ran into unfilled memory at pc, so perhaps through the whole page before it: that page's first and
+// last words as the data side sees them, and its guest and shadow entries. Whole code there means the
+// instruction fetch saw something else; zeros mean nothing was written.
+static void und_page_before(uint32_t pc)
+{
+    uint32_t va = (pc & ~0xFFFu) - 0x1000u, e = g_tt[va >> 20], sh = e, v[8], k;
+    struct gw w;
+    uint32_t fsr = gwalk(va, 0, 0, &w);
+    int ok = 1;
+
+    if ((e & 3u) == 1u)
+        sh = ((volatile uint32_t *)MON_VA_OF(e & 0xFFFFFC00u))[va >> 12 & 0xFFu];
+    for (k = 0; k < 4u; k++) {
+        v[k] = gva_rd32(va + 4u * k, &ok);
+        v[4u + k] = gva_rd32(va + 0xFF0u + 4u * k, &ok);
+    }
+    logf("und   page before %08x: %08x %08x %08x %08x .. %08x %08x %08x %08x%s; fsr %x l2 %08x shadow %08x %08x", va,
+         v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], ok ? "" : " (unmapped)", fsr, w.l2, e, sh);
+}
+
 static uint32_t trap_und(struct frame *f)
 {
     int thumb = (f->spsr & 0x20u) != 0, ok;
@@ -3189,11 +3286,13 @@ static uint32_t trap_und(struct frame *f)
         w = guest_fetch(pc, thumb, &ok);
         logf("und #%u at %08x %s %08x%s cpsr %08x", g_und_n, pc, thumb ? "T" : "A", w, ok ? "" : " (no fetch)",
              f->spsr);
-        if (w == 0xFFFFFFFFu || !ok)    // ran into unfilled memory: the registers show where the jump came from
+        if (w == 0xFFFFFFFFu || !ok) {  // ran into unfilled memory: the registers show where the jump came from
+            und_page_before(pc);
             logf("und   r0 %08x r1 %08x r2 %08x r3 %08x r4 %08x r5 %08x r6 %08x r7 %08x r12 %08x sp %08x lr %08x",
                  f->r[0], f->r[1], f->r[2], f->r[3], f->r[4], f->r[5], f->r[6], f->r[7], f->r[12],
                  gr_get(f->spsr & 0x1Fu, 13),
                  (f->spsr & 0x1Fu) == MODE_UND ? 0u : gr_get(f->spsr & 0x1Fu, 14));  // lr_und: this trap's
+        }
     }
     return 1;
 }
@@ -3321,6 +3420,8 @@ void __attribute__((noreturn)) guest_boot(void)
     }
     for (i = 0; i < PT_PAGES / 32u; i++)
         g_ptpg[i] = g_ptdirty[i] = g_ptmgr[i] = g_ptevict[i] = 0;
+    for (i = 0; i < sizeof g_pt_any / sizeof g_pt_any[0]; i++)
+        g_pt_any[i] = 0;
     for (i = 0; i < PT_PAGES; i++)
         g_pb_head[i] = 0;
     for (i = 0; i < PL_L2POOL_N; i++)

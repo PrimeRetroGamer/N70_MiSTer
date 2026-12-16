@@ -68,6 +68,7 @@ struct card_store {
 // record and its data. A record with no sectors is a mark: the phone had finished its file updates there. A write-back
 // takes only what came before the last mark, so a session that ended mid-update (power off, crash) loses the unfinished
 // update instead of writing a half-changed folder table back.
+// Sizes and names are made durable with syncfs: the exFAT driver of MiSTer's kernel leaves them in memory at fsync.
 struct log_header { uint32_t magic, sectors; uint64_t fingerprint; };
 struct log_record { uint32_t lba, count, checksum; };
 
@@ -406,7 +407,7 @@ static int log_load(struct card_store *c)
         }
         pos += sizeof r + (uint64_t)r.count * SECTOR;
     }
-    if (marked != size && (ftruncate(c->log, (off_t)marked) || fdatasync(c->log)))
+    if (marked != size && (ftruncate(c->log, (off_t)marked) || syncfs(c->log)))
         return -1;
     c->end = c->marked = marked;
     return 0;
@@ -451,8 +452,7 @@ static int log_open(struct card_store *c)
     if (st.st_size > (off_t)sizeof found)
         printf("card: the folder changed after the last session; its unsaved card writes (%llu KiB) are dropped\n",
                (unsigned long long)(st.st_size - (off_t)sizeof found + 1023) / 1024u);
-    if (ftruncate(c->log, 0) || io(c->log, &expected, sizeof expected, 0, 1) || fdatasync(c->log) ||
-        fsync(c->state))
+    if (ftruncate(c->log, 0) || io(c->log, &expected, sizeof expected, 0, 1) || syncfs(c->log))
         return -1;
     c->end = c->marked = sizeof expected;
     return 0;
@@ -679,7 +679,7 @@ int card_flush(struct card_store *c)
 {
     if (c->poisoned)
         return fail(EIO);
-    if (c->dirty && fdatasync(c->log))
+    if (c->dirty && syncfs(c->log))
         return -1;
     c->dirty = false;
     return 0;
@@ -693,7 +693,7 @@ int card_mark(struct card_store *c)
         return fail(EIO);
     struct log_record r = {0, 0, 0};
     r.checksum = checksum(&r, NULL);
-    if (io(c->log, &r, sizeof r, c->end, 1) || fdatasync(c->log)) {
+    if (io(c->log, &r, sizeof r, c->end, 1) || syncfs(c->log)) {
         int error = errno;
         if (ftruncate(c->log, (off_t)c->end))
             c->poisoned = true;
@@ -1108,7 +1108,7 @@ static int apply(int root, int stage, const struct action *a, size_t index)
     case EXPORT_FILE:
         // The original must be safely in the stage before the new file takes its name.
         if (a->original)
-            rc = move_private(parent, name, stage, old) || fsync(stage) || fsync(parent) ? -1 : 0;
+            rc = move_private(parent, name, stage, old) || syncfs(stage) ? -1 : 0;
         if (!rc)
             rc = install_new(stage, new, parent, name);
         if (rc && !a->original && errno == EEXIST)
@@ -1124,7 +1124,7 @@ static int apply(int root, int stage, const struct action *a, size_t index)
         break;
     }
     if (!rc)
-        rc = fsync(parent) || fsync(stage) ? -1 : 0;
+        rc = syncfs(stage);
     close(parent);
     return rc;
 }
@@ -1147,7 +1147,7 @@ static int stage_clear(struct card_store *c, int stage)
                 removed = true;
     }
     closedir(d);
-    return unlinkat(c->state, COMMIT, AT_REMOVEDIR) || fsync(c->state) ? -1 : 0;
+    return unlinkat(c->state, COMMIT, AT_REMOVEDIR) || syncfs(c->state) ? -1 : 0;
 }
 
 // The write-back runs in two steps. Staging writes every new file into the stage and lists the actions in "paths",
@@ -1240,7 +1240,7 @@ static int publish(struct view *v, struct action *actions, size_t count)
             rc = -1;
     }
     if (!rc)
-        rc = renameat(stage, "preparing", stage, "paths") || fsync(stage) || fsync(c->state) ? -1 : 0;
+        rc = renameat(stage, "preparing", stage, "paths") || syncfs(stage) ? -1 : 0;
     if (!rc) {
         publishing = true;
         for (size_t i = 0; !rc && i < count; i++) {
@@ -1255,7 +1255,7 @@ static int publish(struct view *v, struct action *actions, size_t count)
             }
         }
     }
-    if (!rc && (ftruncate(c->log, sizeof(struct log_header)) || fdatasync(c->log)))
+    if (!rc && (ftruncate(c->log, sizeof(struct log_header)) || syncfs(c->log)))
         rc = -1;
     if (!rc)
         c->end = c->marked = sizeof(struct log_header);
@@ -1338,7 +1338,7 @@ static int undo_action(int root, int stage, const char *line)
             rc = discard(stage, old, path);
     }
     if (!rc)
-        rc = fsync(parent);
+        rc = syncfs(parent);
     close(parent);
     return rc;
 }
@@ -1416,7 +1416,7 @@ static int finish_stage(struct card_store *c)
         while (count)
             if (undo_action(c->root, stage, lines[--count]))
                 goto done;
-        if (check_restored(stage) || fsync(stage) || unlinkat(stage, "paths", 0) || fsync(stage))
+        if (check_restored(stage) || syncfs(stage) || unlinkat(stage, "paths", 0) || syncfs(stage))
             goto done;
     }
 clear:

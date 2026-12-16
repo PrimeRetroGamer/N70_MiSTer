@@ -81,6 +81,7 @@ static struct {
     uint32_t setup, setup_tries;            // the APE's link setup request came; "modem ready" resends
     uint8_t tone_req[10];                   // the last tone request's header, for its end message
     uint32_t tone_gen;
+    uint8_t clock_req[10], clock_none;      // the boot clock request's header; clock reads answered without a time
 } g_s;
 
 // ---------------------------------------------------------------- ISI reply tables
@@ -711,6 +712,10 @@ static void wallet(const uint8_t *d, uint32_t n, uint32_t msg)
 //   then asks the user for the time.
 // The set reply is msg 0x02. The time is MiSTer's UTC (n70ctl, at boot) plus the offset the phone last set,
 // kept by n70ctl in clock.txt.
+// Without an RTC board MiSTer's time comes from the network, often after the phone started. Up to the second read,
+// 16 s after the start, n70ctl can still pass it on: the boot read is then answered again, with the time. After a
+// second read without a time the user is being asked, and what they enter is not an offset to MiSTer's time: the
+// phone keeps its own time until the next start.
 #define CLK_GT_HZ 200000000ull
 
 static uint32_t days_from_civil(uint32_t y, uint32_t m, uint32_t d)
@@ -740,10 +745,10 @@ static void civil_from_days(uint32_t z, uint32_t *y, uint32_t *m, uint32_t *d)
     *y = yoe + era * 400u + (*m <= 2u);
 }
 
-// MiSTer's local time now, s since 1970 (0: n70ctl gave none)
+// MiSTer's UTC now, s since 1970 (0: n70ctl gave none, or too late)
 static uint32_t clk_mister(void)
 {
-    if (!ST->clock_unix)
+    if (!ST->clock_unix || g_s.clock_none > 1u)
         return 0;
     return ST->clock_unix + (uint32_t)((gtime() - g_clk_gt) / CLK_GT_HZ);
 }
@@ -814,6 +819,11 @@ static int clock_msg(const uint8_t *d, uint32_t n, uint32_t msg)
     uint8_t p[18];
     uint32_t t = clk_mister(), y, mo, dd, k;
 
+    if (msg == 0x0Au && !t && g_s.clock_none < 2u) {
+        for (k = 0; k < sizeof g_s.clock_req; k++)
+            g_s.clock_req[k] = d[k];
+        g_s.clock_none++;
+    }
     if (msg == 0x0Au && t) {
         t += (uint32_t)ST->clock_off;
         civil_from_days(t / 86400u, &y, &mo, &dd);
@@ -1514,6 +1524,10 @@ void ssi_tick(uint32_t n)
         g_s.provision_auto_tries++;
     if (g_s.packet_active && NET->magic == N70_NET_MAGIC)
         packet_receive();
+    if (g_s.clock_none == 1u && ST->clock_unix) {
+        g_s.clock_none = 0;
+        clock_msg(g_s.clock_req, sizeof g_s.clock_req, 0x0Au);
+    }
     for (i = 0; i < g_s.nev; i++) {
         if ((int32_t)(g_s.ev[i].t - g_s.now) <= 0)
             due[nd++] = g_s.ev[i];

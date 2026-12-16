@@ -5,7 +5,8 @@
 #include <stdint.h>
 
 #define CP15_ID         0x41069265u     // ARM926EJ-S r0p5
-#define CP15_CTR        0x01DD20D2u     // ARM926 cache type register
+#define CP15_CTR        0x1D152192u     // cache type: 16 KB D, 32 KB I, both 4-way with 32-byte lines
+#define CP15_TCM        0u              // TCM status: none
 #define CP15_CTRL_RESET 0x00000078u
 #define CP15_MAX_ACT    4
 
@@ -43,7 +44,8 @@ struct cp15_state {
     uint32_t control;
     uint32_t ttbr;
     uint32_t dacr;
-    uint32_t fsr;
+    uint32_t fsr;       // DFSR
+    uint32_t ifsr;      // prefetch aborts only; they leave fsr and far alone
     uint32_t far;
     uint32_t fcse;
     uint32_t ctxid;

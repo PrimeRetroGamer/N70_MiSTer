@@ -17,6 +17,7 @@ void cp15_reset(struct cp15_state *s, uint32_t mon_domain)
     s->ttbr = 0;
     s->dacr = 0;
     s->fsr = 0;
+    s->ifsr = 0;
     s->far = 0;
     s->fcse = 0;
     s->ctxid = 0;
@@ -62,11 +63,11 @@ static void read_reg(struct cp15_state *s, struct cp15_result *r, uint32_t insn,
     uint32_t v;
 
     switch (crn) {
-    case 0: v = op2 == 1 ? CP15_CTR : CP15_ID; break;
+    case 0: v = op2 == 1 ? CP15_CTR : op2 == 2 ? CP15_TCM : CP15_ID; break;
     case 1: v = s->control | 0x00050078u; break;   // ARM926EJ-S: bits 3-6, 16, 18 read as one
     case 2: v = s->ttbr; break;
     case 3: v = s->dacr; break;
-    case 5: v = s->fsr; break;
+    case 5: v = op2 == 1 ? s->ifsr : s->fsr; break;
     case 6: v = s->far; break;
     case 7: v = TEST_CLEAN; break;
     case 8:
@@ -189,7 +190,10 @@ static void write_reg(struct cp15_state *s, struct cp15_result *r, uint32_t insn
         break;
     }
     case 5:
-        s->fsr = wval & 0xFFu;
+        if (op2 == 1)
+            s->ifsr = wval & 0xFFu;
+        else
+            s->fsr = wval & 0xFFu;
         break;
     case 6:
         s->far = wval;
