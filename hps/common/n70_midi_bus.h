@@ -1,10 +1,10 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Java sound between the monitor (mon/java_audio.c) and n70midid: commands, reports and the sound files.
 #ifndef N70_MIDI_BUS_H
 #define N70_MIDI_BUS_H
 #include <stdint.h>
+#include "n70_platform.h"
 
-#define N70_MIDI_BUS_PA   0x38F00000u
-#define N70_MIDI_BUS_SIZE 0x00100000u
 #define N70_MIDI_MAGIC    0x3144494Du
 #define N70_MIDI_SLOTS    15u
 #define N70_MIDI_BYTES    65536u
@@ -32,8 +32,8 @@ struct n70_midi_bus {
     struct n70_midi_report report[N70_MIDI_SLOTS];
 };
 
-/* Both sides map the bus uncached. The producer owns a slot's MIDI bytes
- * until LOAD is posted. The slot becomes reusable only after CLOSE/FREE. */
+// Both sides map the bus uncached. The producer owns a slot's MIDI bytes
+// until LOAD is posted. The slot becomes reusable only after CLOSE/FREE.
 static inline volatile uint32_t *n70_midi_payload(volatile struct n70_midi_bus *bus, unsigned slot)
 {
     return (volatile uint32_t *)((volatile uint8_t *)bus + N70_MIDI_DATA_OFF + slot * N70_MIDI_BYTES);

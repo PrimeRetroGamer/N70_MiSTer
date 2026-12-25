@@ -1,11 +1,12 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "n70_midi_mix.h"
+// SPDX-License-Identifier: GPL-3.0-or-later
+// How many notes a MIDI file sounds at once, which sets how loud it is mixed.
 #include <stddef.h>
 #include <string.h>
+#include "n70_midi_mix.h"
 
-/* Song preparation evaluates events before advancing the render clock.
- * Released notes still contribute at time zero. Channel All Sound Off
- * removes them outright, and a repeated note replaces its record. */
+// Song preparation evaluates events before advancing the render clock.
+// Released notes still contribute at time zero. Channel All Sound Off
+// removes them outright, and a repeated note replaces its record.
 struct note_weight {
     uint8_t channel, key, weight;
     uint8_t used;
@@ -51,9 +52,9 @@ static int next_message(struct track *track, unsigned *status, unsigned *a, unsi
         ++track->next;
     else
         cmd = track->running;
-    if (cmd == 0xff || cmd == 0xf0 || cmd == 0xf7) {
+    if (cmd == 0xFF || cmd == 0xF0 || cmd == 0xF7) {
         unsigned type = 0;
-        if (cmd == 0xff) {
+        if (cmd == 0xFF) {
             if (track->next == track->end)
                 return 0;
             type = *track->next++;
@@ -62,7 +63,7 @@ static int next_message(struct track *track, unsigned *status, unsigned *a, unsi
         if (!read_vlq(track, &size) || (size_t)(track->end - track->next) < size)
             return 0;
         track->next += size;
-        if (type == 0x2f)
+        if (type == 0x2F)
             track->next = track->end;
     } else {
         unsigned hi = cmd >> 4;

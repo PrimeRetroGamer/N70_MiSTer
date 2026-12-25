@@ -2,14 +2,18 @@
 // N70 core support for Main_MiSTer (MiSTer_n70).
 // - n70_init: when the N70 core is loaded, start `n70ctl watch`, which prepares the firmware, boots the phone
 //   and serves the core's menu options. The watcher keeps a lock, so a second start (Main restarts) exits.
+// - n70_leave (Main's fpga_load_rbf, once the new core's file is open, and reboot): stop the watcher, which gives
+//   core 1 back to Linux, before the next core is loaded. The next core's Main pins itself to core 1 once at start
+//   (main.cpp); with the monitor still there that fails and leaves it on core 0.
 // - n70_poll (Main's core_poll for this core): show the watcher's messages in the OSD. The watcher renames
-//   N70_INFO into place, one of
+//   F_INFO into place, one of
 //     "info <ms>\n<text>"                   a message box
 //     "note <ms>\n<text>"                   a small note in the screen corner (Main's Info)
 //     "progress <done> <total> <ms>\n<text>" a progress bar, drawn like Main's own loading bar
-//   and each new file is shown once for <ms> milliseconds. The watcher writes it again while the message
-//   should stay up, so it goes away by itself when the watcher stops.
+//   and each new file is shown once for <ms> milliseconds, when no menu is open. The watcher writes it again while
+//   the message should stay up, so it goes away by itself when the watcher stops.
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <sched.h>
@@ -18,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -29,11 +34,9 @@
 #include "../../menu.h"
 #include "../../user_io.h"
 #include "n70.h"
+#include "n70_files.h"
 #include "n70_keyboard.h"
 
-#define N70_CTL   "/media/fat/games/N70/bin/n70ctl"
-#define N70_LOG   "/tmp/n70watch.log"
-#define N70_INFO  "/tmp/n70info"
 #define N70_TITLE "N70"
 
 static int active;
@@ -49,19 +52,29 @@ static void open_keyboard(void)
     int fd = open("/dev/mem", O_RDWR | O_SYNC);
     if (fd < 0)
         return;
-    void *mapped = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, N70_KEYBOARD_PA);
+    void *mapped = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, PL_KEYBOARD_BASE);
     close(fd);
     if (mapped != MAP_FAILED)
         keyboard = static_cast<struct n70_keyboard *>(mapped);
 }
 
+bool n70_active(void) { return active; }
+
+int n70_keyboard_mode(int mode)
+{
+    if (!active)
+        return mode;
+    return user_io_status_get("[6]") ? EMU_JOY0 : EMU_NONE;
+}
+
 bool n70_keyboard_key(unsigned short key, int press)
 {
-    if (!active || !keyboard ||
-        __atomic_load_n(&keyboard->ready, __ATOMIC_ACQUIRE) != N70_KEYBOARD_READY)
+    if (n70_keyboard_mode(EMU_NONE) == EMU_JOY0)
+        return true;    // only the defined buttons reach the phone
+    if (!active || !keyboard)
         return false;
 
-    // Navigation, F1–F5 and the numeric keypad keep their phone bindings.
+    // Navigation, F1-F5 and the numeric keypad keep their phone bindings.
     // Printable keys use the US layout.
     static const struct { uint16_t key; char plain, shifted; } printable[] = {
         { KEY_1, '1', '!' }, { KEY_2, '2', '@' }, { KEY_3, '3', '#' },
@@ -93,13 +106,15 @@ bool n70_keyboard_key(unsigned short key, int press)
         if (key != entry.key)
             continue;
         uint32_t mods = get_key_mod();
-        if (press && !(mods & (LCTRL | RCTRL | LALT | RALT | LGUI | RGUI))) {
+        if (press && !(mods & (LCTRL | RCTRL | LALT | RALT | LGUI | RGUI)) &&
+            __atomic_load_n(&keyboard->ready, __ATOMIC_ACQUIRE) == N70_KEYBOARD_READY) {
             bool shift = (mods & (LSHIFT | RSHIFT)) != 0;
             if (entry.plain >= 'a' && entry.plain <= 'z')
                 shift ^= caps_lock;
             uint32_t write = __atomic_load_n(&keyboard->write, __ATOMIC_RELAXED);
             uint32_t read = __atomic_load_n(&keyboard->read, __ATOMIC_ACQUIRE);
-            if (write - read < N70_KEYBOARD_SLOTS) {
+            // A held key repeats faster than the phone takes characters: it must not type on after its release.
+            if (press == 1 ? write - read < N70_KEYBOARD_SLOTS : write == read) {
                 keyboard->characters[write % N70_KEYBOARD_SLOTS] = shift ? entry.shifted : entry.plain;
                 __atomic_store_n(&keyboard->write, write + 1, __ATOMIC_RELEASE);
             }
@@ -131,21 +146,48 @@ static void leave_cpu1(void)
     sched_yield();
 }
 
+// Start the watcher detached (double fork) and report real failures. The first child's exit status says if the
+// second fork worked; a close-on-exec pipe says if the exec did (a failed exec writes its errno there).
 static void start_watch(void)
 {
+    int pfd[2];
+
+    if (pipe2(pfd, O_CLOEXEC)) {
+        printf("N70: watcher not started: %s\n", strerror(errno));
+        return;
+    }
     pid_t pid = fork();
 
     if (pid < 0) {
-        printf("N70: fork failed\n");
+        printf("N70: watcher not started: fork: %s\n", strerror(errno));
+        close(pfd[0]);
+        close(pfd[1]);
         return;
     }
     if (pid > 0) {
-        waitpid(pid, NULL, 0);
+        int st = 0, e = 0;
+        ssize_t r;
+
+        close(pfd[1]);
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+            ;
+        while ((r = read(pfd[0], &e, sizeof e)) < 0 && errno == EINTR)
+            ;
+        close(pfd[0]);
+        if (!WIFEXITED(st) || WEXITSTATUS(st))
+            printf("N70: watcher not started: fork: %s\n", strerror(WIFEXITED(st) ? WEXITSTATUS(st) : EINTR));
+        else if (r > 0)
+            printf("N70: watcher not started: %s: %s\n", F_CTL, strerror(e));
         return;
     }
     // first child: detach, then leave the grandchild to init
+    close(pfd[0]);
     setsid();
-    if (fork())
+    pid_t g = fork();
+
+    if (g < 0)
+        _exit(errno ? errno : 1);
+    if (g)
         _exit(0);
 
     // Main pins itself to CPU 1 and may run with a raised priority; the watcher must not inherit either
@@ -164,7 +206,7 @@ static void start_watch(void)
     sigemptyset(&none);
     sigprocmask(SIG_SETMASK, &none, NULL);
 
-    int in = open("/dev/null", O_RDONLY), out = open(N70_LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int in = open("/dev/null", O_RDONLY), out = open(F_LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
 
     if (in >= 0)
         dup2(in, 0);
@@ -173,9 +215,89 @@ static void start_watch(void)
         dup2(out, 2);
     }
     for (int fd = 3; fd < 1024; fd++)
-        close(fd);
-    execl(N70_CTL, N70_CTL, "watch", (char *)NULL);
+        if (fd != pfd[1])
+            close(fd);
+    execl(F_CTL, F_CTL, "watch", (char *)NULL);
+    int e = errno;
+
+    if (write(pfd[1], &e, sizeof e) < 0)
+        _exit(127);
     _exit(127);
+}
+
+// the watcher's pid if it is running: n70ctl writes F_PID once it holds the lock
+static pid_t watch_pid(void)
+{
+    char buf[64];
+    FILE *f = fopen(F_PID, "r");
+    long pid = 0;
+
+    if (!f)
+        return 0;
+    if (fscanf(f, "%ld", &pid) != 1)
+        pid = 0;
+    fclose(f);
+    if (pid <= 1)
+        return 0;
+    snprintf(buf, sizeof buf, "/proc/%ld/comm", pid);
+    f = fopen(buf, "r");
+    if (!f)
+        return 0;
+    int ours = fgets(buf, sizeof buf, f) && !strncmp(buf, "n70ctl", 6);
+    fclose(f);
+    return ours ? (pid_t)pid : 0;
+}
+
+int n70_leave(void)
+{
+    if (!active)
+        return 1;
+    pid_t pid = watch_pid();
+    if (!pid) {
+        active = 0;
+        return 1;
+    }
+    unsigned long t0 = GetTimer(0);
+    kill(pid, SIGTERM);
+    // The lock is free once the watcher has saved the phone, given core 1 back and exited (parking the monitor
+    // takes about 1 s, Linux bringing core 1 online up to 2 s more). While it boots or saves (F_BUSY) it gets
+    // up to 60 s: the next core would take the DDR the save reads.
+    int fd = open(F_LOCKFILE, O_RDWR);
+    int ok = fd < 0;
+    for (int i = 0; i < 1200 && !ok; i++) {
+        ok = !flock(fd, LOCK_EX | LOCK_NB);
+        if (ok || (i >= 100 && access(F_BUSY, F_OK)))
+            break;
+        usleep(50000);
+    }
+    if (fd >= 0) {
+        if (ok)
+            flock(fd, LOCK_UN);
+        close(fd);
+    }
+    printf("N70: watcher %s after %lu ms\n", ok ? "stopped" : "still running", GetTimer(0) - t0);
+    if (!ok)
+        return 0;       // the phone may still run: the next core must not take its memory and bridge
+    active = 0;
+    char res[16] = "";
+    FILE *f = fopen(F_FINAL, "r");
+    if (f) {
+        if (!fgets(res, sizeof res, f))
+            res[0] = 0;
+        fclose(f);
+    }
+    printf("N70: final save: %s", res[0] ? res : "no result\n");
+    if (!strncmp(res, "failed", 6) || !strncmp(res, "skipped", 7) || !res[0]) {
+        InfoMessage("Last changes not saved.\nLog: " F_LOG, 5000, N70_TITLE);
+        usleep(1500000);
+    }
+    return 1;
+}
+
+void n70_refused(void)
+{
+    printf("N70: core switch refused: the watcher still runs\n");
+    InfoMessage("Phone didn't stop.\nCore not changed.\nRetry or reboot.", 6000, N70_TITLE);
 }
 
 void n70_init(const char *core_name)
@@ -188,10 +310,10 @@ void n70_init(const char *core_name)
     open_keyboard();
     core_poll = n70_poll;   // Main calls it from user_io_poll
     // a message written before this Main started is not shown again
-    if (!stat(N70_INFO, &sb))
+    if (!stat(F_INFO, &sb))
         shown = sb.st_mtim;
-    if (access(N70_CTL, X_OK)) {
-        printf("N70: %s is missing\n", N70_CTL);
+    if (access(F_CTL, X_OK)) {
+        printf("N70: %s is missing\n", F_CTL);
         return;
     }
     leave_cpu1();
@@ -223,11 +345,13 @@ void n70_poll(void)
     if (!active || (next_poll && !CheckTimer(next_poll)))
         return;
     next_poll = GetTimer(200);
-    if (stat(N70_INFO, &sb) || (sb.st_mtim.tv_sec == shown.tv_sec && sb.st_mtim.tv_nsec == shown.tv_nsec))
+    if (user_io_osd_is_visible())       // InfoMessage would drop it: it comes when the menu closes
+        return;
+    if (stat(F_INFO, &sb) || (sb.st_mtim.tv_sec == shown.tv_sec && sb.st_mtim.tv_nsec == shown.tv_nsec))
         return;
     shown = sb.st_mtim;
 
-    int fd = open(N70_INFO, O_RDONLY);
+    int fd = open(F_INFO, O_RDONLY);
 
     if (fd < 0)
         return;

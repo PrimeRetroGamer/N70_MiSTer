@@ -160,6 +160,7 @@ output        HYB_AXI_RSTN,
 output        HYB_IRQ,
 output        HYB_FIQ,
 output  [2:0] HYB_STATUS,
+output        HYB_VGA_DE_FULL,     // VGA_DE of the whole raster, for the analog OSD
 input  [29:0] HYB_AXI_AWADDR,
 input         HYB_AXI_AWVALID,
 output        HYB_AXI_AWREADY,

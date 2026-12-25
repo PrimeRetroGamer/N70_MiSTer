@@ -27,7 +27,6 @@ usage: mkpatch.py CORE_ROM OUT.bin [--list]
 """
 import bisect, re, struct, sys
 
-
 def rom_files(rom, base=0x50000000):
     """XIP ROM directory entries (address, size, name), found by scanning for
     TRomEntry records (u32 size, u32 address, u8 attributes, u8 name length,
@@ -52,7 +51,6 @@ KERNEL_EXT = ('.pdd', '.ldd', '.ext')
 C7_OPS = {(0, 4), (5, 0), (5, 1), (5, 2), (5, 4), (5, 6), (5, 7), (6, 0), (6, 1), (6, 2), (7, 0), (7, 1), (7, 2),
           (8, 2), (10, 1), (10, 2), (10, 3), (10, 4), (13, 1), (14, 1), (14, 2), (14, 3)}
 
-
 def arm926_op(x):
     crn, crm, op2, op1 = x >> 16 & 15, x & 15, x >> 5 & 7, x >> 21 & 7
     if op1:
@@ -68,7 +66,6 @@ def arm926_op(x):
     if crn == 9:
         return crm in (0, 1) and op2 in (0, 1)
     return crn == 15
-
 
 def scan(rom):
     files = sorted(rom_files(rom))
@@ -88,9 +85,7 @@ def scan(rom):
             out.append((4 * i, x, name))
     return out
 
-
 MOVPC = 0x80000000
-
 
 def scan_movpc(rom):
     files = sorted(rom_files(rom))
@@ -107,7 +102,6 @@ def scan_movpc(rom):
         out.append((MOVPC | 4 * i, x, '(bootstrap)' if k < 0 else files[k][2]))
     return out
 
-
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -123,7 +117,6 @@ def main():
         for i, (off, x, name) in enumerate(sites):
             print(f'{i:4} {0x50000000 + (off & ~MOVPC):08x} {x:08x} {name}')
     print(f'{ncp15} CP15 sites, {len(sites) - ncp15} mov-pc sites -> {sys.argv[2]}')
-
 
 if __name__ == '__main__':
     main()

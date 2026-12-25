@@ -2,10 +2,10 @@
 // The N70's display: a 176x208 smart panel with its own frame memory behind the OMAP SoSSI (0xFFFBAC00), fed
 // by the OMAP LCD DMA channel (0xFFFEE3C0). The phone's LCD driver sends a command stream (MIPI DCS: column
 // and row window, memory write) over SoSSI channel B, then pixels over channel A, written by the CPU or pushed
-// by the LCD DMA from its frame buffer. The panel memory is the scan-out slot the N70 core shows (dev.c):
+// by the LCD DMA from its frame buffer. The panel memory is the scan-out slot the N70 core shows (present.c):
 // every rectangle the driver sends is drawn into a copy of it in the format the driver chose, and a finished
 // transfer is shown at once. Full-width rows of XRGB or RGB565 pixels, the normal case
-// (the whole screen or a strip of it), are one DDR copy by the core (dev_copy_px) into the next slot. Nothing
+// (the whole screen or a strip of it), are one DDR copy by the core (core_copy) into the next slot. Nothing
 // else of the guest's memory is ever looked at for display.
 #include "mon.h"
 #include "dev.h"
@@ -13,11 +13,24 @@
 #define PW PL_FB_W
 #define PH PL_FB_H
 
-// SoSSI registers (32-bit): 0x00 ID, 0x04 INIT1 (channel A), 0x08 INIT2 (control/status), 0x0C INIT3 (bus
-// format), 0x10 FIFO A, 0x14 REOTABLE, 0x18 TEARING, 0x1C INIT1B (channel B), 0x20 FIFO B
+// SoSSI registers, 32 bits. INIT1 is channel A, INIT1B channel B, INIT3 the bus format.
+enum { SO_ID = 0x00, SO_INIT1 = 0x04, SO_INIT2 = 0x08, SO_INIT3 = 0x0C, SO_FIFO_A = 0x10, SO_REOTABLE = 0x14,
+       SO_TEARING = 0x18, SO_INIT1B = 0x1C, SO_FIFO_B = 0x20, SO_END = 0x24 };
 #define SO_INIT2_FIFO_READY 0x4u
 #define SO_INIT2_IDLE       0x8u
 #define SO_INIT2_REO_LOAD   0x20u
+#define SO_INIT1B_DATA      0x40000u        // parameters follow, count - 1 in the low bits
+#define SO_INIT1B_COUNT     0x3FFFFu
+#define SO_INIT3_24BIT      0x47u
+// first words of the driver's reorder tables
+#define REO_4444            0x92859CC5u
+#define REO_565             0x9AC5A928u
+
+// the panel's commands (MIPI DCS)
+enum { DCS_READ_ID = 0x04, DCS_READ_STATUS = 0x09, DCS_COLUMNS = 0x2A, DCS_ROWS = 0x2B, DCS_WRITE = 0x2C,
+       DCS_ADDRESS_MODE = 0x36 };
+#define MODE_MIRROR_X       0x40u
+#define MODE_MIRROR_Y       0x80u
 
 enum { FMT_XRGB, FMT_565, FMT_4444 };
 
@@ -35,45 +48,38 @@ static struct {
     int dirty;                  // CPU pixel writes since the last frame
 } g_so;
 
-// LCD DMA channel, 16-bit registers at 0xFFFEE3C0 + 2 * i (OMAP1610 layout): 0 CSDP, 1 CCR, 2 CTRL,
-// 4/5 TOP_B1 low/high, 12 SRC_EI_B1, 13 SRC_FI_B1, 16 SRC_EN_B1, 18 SRC_FN_B1
+// LCD DMA channel, 16-bit registers by number (OMAP1610 layout): block 1's address, element and frame index and count
+enum { LD_CSDP = 0, LD_CCR = 1, LD_CTRL = 2, LD_TOP_L = 4, LD_TOP_U = 5, LD_EI = 12, LD_FI = 13, LD_EN = 16,
+       LD_FN = 18 };
 static uint16_t g_ld[32];
-#define LD_CSDP 0
-#define LD_CCR  1
-#define LD_CTRL 2
-#define LD_TOP_L 4
-#define LD_TOP_U 5
-#define LD_EI   12
-#define LD_FI   13
-#define LD_EN   16
-#define LD_FN   18
-#define LCD_DMA_LINE 25u
+#define LCD_DMA_LINE    25u
+#define CCR_ENABLE      0x80u
+#define CTRL_IRQ_ENABLE 0x2u
+#define CTRL_DONE       0x8u
 
 // the slot being drawn into: a copy of the panel picture the core shows, made at the first pixel of a CPU
 // write or a partial transfer and shown when that is done
 static uint32_t g_work;
 static volatile uint32_t *g_wpx;    // its first pixel
 
-// commands, CPU pixel words, DMA transfers, of which core copies, DMA units, refused transfers
-static uint32_t g_lcd_stat[6];
+static struct { uint32_t commands, cpu_words, dmas, core_copies, dma_units, refused; } g_lcd_stat;
 
 // N70CMD_LCDPROF: 1 clears the counts, 0 logs them
 void lcd_stats(int start)
 {
     if (!start)
-        logf("lcd panel: %u commands, %u cpu pixel words, %u dma transfers (%u core copies, %u units), "
-             "%u refused", g_lcd_stat[0], g_lcd_stat[1], g_lcd_stat[2], g_lcd_stat[3], g_lcd_stat[4],
-             g_lcd_stat[5]);
-    for (uint32_t i = 0; i < 6u; i++)
-        g_lcd_stat[i] = 0;
+        mlog("lcd panel: %u commands, %u cpu pixel words, %u dma transfers (%u core copies, %u units), "
+             "%u refused", g_lcd_stat.commands, g_lcd_stat.cpu_words, g_lcd_stat.dmas, g_lcd_stat.core_copies,
+             g_lcd_stat.dma_units, g_lcd_stat.refused);
+    memset(&g_lcd_stat, 0, sizeof g_lcd_stat);
 }
 
 static int work_begin(void)
 {
     if (!g_work) {
-        if (!dev_lcd_on())
+        if (!g_core.on)
             return 0;
-        g_work = dev_lcd_slot(1);
+        g_work = present_slot(1);
         g_wpx = (volatile uint32_t *)MON_VA_OF(g_work + 0x20u);
     }
     return 1;
@@ -82,7 +88,7 @@ static int work_begin(void)
 static void work_show(void)
 {
     if (g_work) {
-        dev_lcd_show(g_work, 1);
+        present_show(g_work, 1);
         g_work = 0;
     }
 }
@@ -101,18 +107,11 @@ int lcd_panel_put(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const volatile
 
 void lcd_reset(void)
 {
-    uint32_t i;
-
-    for (i = 0; i < sizeof g_so.reg / sizeof g_so.reg[0]; i++)
-        g_so.reg[i] = 0;
-    g_so.b_left = g_so.nprm = g_so.rq_n = g_so.rq_i = 0;
-    g_so.xs = g_so.ys = g_so.cx = g_so.cy = g_so.madctl = 0;
+    memset(&g_so, 0, sizeof g_so);
+    memset(g_ld, 0, sizeof g_ld);
     g_so.xe = PW - 1u;
     g_so.ye = PH - 1u;
-    g_so.writing = g_so.reo_next = g_so.dirty = 0;
     g_so.fmt = FMT_XRGB;
-    for (i = 0; i < 32u; i++)
-        g_ld[i] = 0;
     g_work = 0;
 }
 
@@ -131,9 +130,9 @@ static void panel_px(uint32_t rgb)
 {
     uint32_t x = g_so.cx, y = g_so.cy;
 
-    if (g_so.madctl & 0x40u)
+    if (g_so.madctl & MODE_MIRROR_X)
         x = PW - 1u - x;
-    if (g_so.madctl & 0x80u)
+    if (g_so.madctl & MODE_MIRROR_Y)
         y = PH - 1u - y;
     if (x < PW && y < PH && (g_work || work_begin()))
         g_wpx[y * PW + x] = rgb;
@@ -166,50 +165,51 @@ static void panel_word(uint32_t w, unsigned size)
 static void panel_cmd_done(void)
 {
     switch (g_so.cmd) {
-    case 0x2A:
+    case DCS_COLUMNS:
         g_so.xs = (uint32_t)g_so.prm[0] << 8 | g_so.prm[1];
         g_so.xe = (uint32_t)g_so.prm[2] << 8 | g_so.prm[3];
         if (g_so.xe >= PW)
             g_so.xe = PW - 1u;
         break;
-    case 0x2B:
+    case DCS_ROWS:
         g_so.ys = (uint32_t)g_so.prm[0] << 8 | g_so.prm[1];
         g_so.ye = (uint32_t)g_so.prm[2] << 8 | g_so.prm[3];
         if (g_so.ye >= PH)
             g_so.ye = PH - 1u;
         break;
-    case 0x36:
+    case DCS_ADDRESS_MODE:
         g_so.madctl = g_so.prm[0];
         break;
     }
 }
 
+static void panel_answer(const uint8_t *r, uint32_t n)
+{
+    memcpy(g_so.rq, r, n);
+    g_so.rq_n = n;
+    g_so.rq_i = 0;
+}
+
 static void panel_cmd(uint32_t c)
 {
-    g_lcd_stat[0]++;
+    g_lcd_stat.commands++;
     g_so.cmd = (uint8_t)c;
     g_so.nprm = 0;
     g_so.writing = 0;
     switch (c) {
-    case 0x2C:      // memory write
+    case DCS_WRITE:
         g_so.writing = 1;
         g_so.cx = g_so.xs;
         g_so.cy = g_so.ys;
         break;
-    case 0x04: {    // display ID (dummy byte first); the driver accepts ID1 0x29, 0x45 or 0x83
+    case DCS_READ_ID: {     // (dummy byte first); the driver accepts ID1 0x29, 0x45 or 0x83
         static const uint8_t r[] = { 0, 0x45, 0x00, 0x00 };
-        for (uint32_t i = 0; i < sizeof r; i++)
-            g_so.rq[i] = r[i];
-        g_so.rq_n = sizeof r;
-        g_so.rq_i = 0;
+        panel_answer(r, sizeof r);
         break;
     }
-    case 0x09: {    // display status: booster on, normal mode, display on, 18 bpp
+    case DCS_READ_STATUS: { // booster on, normal mode, display on, 18 bpp
         static const uint8_t r[] = { 0, 0xA0, 0x02, 0x04, 0x00 };
-        for (uint32_t i = 0; i < sizeof r; i++)
-            g_so.rq[i] = r[i];
-        g_so.rq_n = sizeof r;
-        g_so.rq_i = 0;
+        panel_answer(r, sizeof r);
         break;
     }
     default:
@@ -220,15 +220,15 @@ static void panel_cmd(uint32_t c)
 
 static void fifob_write(uint32_t v)
 {
-    uint32_t ctl = g_so.reg[7], i;
+    uint32_t ctl = g_so.reg[SO_INIT1B / 4u], i;
 
-    if (!(ctl & 0x40000u)) {
+    if (!(ctl & SO_INIT1B_DATA)) {
         panel_cmd(v & 0xFFu);
         g_so.b_left = 0;
         return;
     }
     if (!g_so.b_left)
-        g_so.b_left = (ctl & 0x3FFFFu) + 1u;
+        g_so.b_left = (ctl & SO_INIT1B_COUNT) + 1u;
     for (i = 0; i < 4u && g_so.b_left; i++, g_so.b_left--) {
         if (g_so.nprm < sizeof g_so.prm)
             g_so.prm[g_so.nprm] = (uint8_t)(v >> (8u * i));
@@ -243,9 +243,9 @@ static void reo_word(uint32_t v)
     if (!g_so.reo_next)
         return;
     g_so.reo_next = 0;
-    if (v == 0x92859CC5u)
+    if (v == REO_4444)
         g_so.fmt = FMT_4444;
-    else if (v == 0x9AC5A928u)
+    else if (v == REO_565)
         g_so.fmt = FMT_565;
     else
         g_so.fmt = FMT_XRGB;
@@ -254,11 +254,11 @@ static void reo_word(uint32_t v)
 uint32_t lcd_sossi_read(uint32_t off, int *hit)
 {
     *hit = 1;
-    if (off == 0x08u)
-        return g_so.reg[2] | SO_INIT2_FIFO_READY | SO_INIT2_IDLE;
-    if (off == 0x10u)
+    if (off == SO_INIT2)
+        return g_so.reg[SO_INIT2 / 4u] | SO_INIT2_FIFO_READY | SO_INIT2_IDLE;
+    if (off == SO_FIFO_A)
         return g_so.rq_i < g_so.rq_n ? g_so.rq[g_so.rq_i++] : 0u;
-    if (off < 0x24u)
+    if (off < SO_END)
         return g_so.reg[off >> 2];
     *hit = 0;
     return 0;
@@ -266,30 +266,30 @@ uint32_t lcd_sossi_read(uint32_t off, int *hit)
 
 void lcd_sossi_write(uint32_t off, unsigned size, uint32_t v)
 {
-    if (off >= 0x24u || (off & 3u))
+    if (off >= SO_END || (off & 3u))
         return;
     switch (off) {
-    case 0x08:
-        if ((v & SO_INIT2_REO_LOAD) && !(g_so.reg[2] & SO_INIT2_REO_LOAD))
+    case SO_INIT2:
+        if ((v & SO_INIT2_REO_LOAD) && !(g_so.reg[SO_INIT2 / 4u] & SO_INIT2_REO_LOAD))
             g_so.reo_next = 1;
         break;
-    case 0x0C:
-        if ((v & 0xFFu) == 0x47u)
+    case SO_INIT3:
+        if ((v & 0xFFu) == SO_INIT3_24BIT)
             g_so.fmt = FMT_XRGB;
         break;
-    case 0x10:
-        g_lcd_stat[1]++;
+    case SO_FIFO_A:
+        g_lcd_stat.cpu_words++;
         panel_word(v, size);
         g_so.dirty = 1;
         break;
-    case 0x14:
+    case SO_REOTABLE:
         reo_word(v);
         break;
-    case 0x20:
+    case SO_FIFO_B:
         fifob_write(v);
         break;
     }
-    if (off != 0x10u && off != 0x20u)
+    if (off != SO_FIFO_A && off != SO_FIFO_B)
         g_so.reg[off >> 2] = size == 4 ? v : (g_so.reg[off >> 2] & ~0xFFFFu) | (v & 0xFFFFu);
 }
 
@@ -313,23 +313,23 @@ static int lcd_dma_rows(uint32_t src, uint32_t es, uint32_t en, uint32_t fn, int
 
     if (es < 2u || (es == 2u && !expand) || ei || fi || !rows || n != rows * PW || (src & 7u) ||
         g_so.fmt == FMT_4444 || !g_so.writing || g_so.madctl || g_so.xs || g_so.xe != PW - 1u || g_so.cx ||
-        y < g_so.ys || y > g_so.ye || rows > g_so.ye + 1u - y || !dev_can_copy())
+        y < g_so.ys || y > g_so.ye || rows > g_so.ye + 1u - y || !core_can_copy())
         return 0;
     host = guest_pa_host(src, bytes);
     if (!host)
         return 0;
-    for (a = MON_VA_OF(host); a < MON_VA_OF(host) + bytes; a += 32u)
-        MCR15(0, 7, 10, 1, a);      // DCCMVAC
-    l2_range(0x7B0u, host, host + bytes);   // guest RAM is outer write-back: the core reads DDR
+    for (a = MON_VA_OF(host) & ~31u; a < MON_VA_OF(host) + bytes; a += 32u)
+        line_clean(a);      // DCCMVAC, from the line holding the first byte
+    l2_range(L2_CLEAN, host, host + bytes);   // guest RAM is outer write-back: the core reads DDR
     if (rows == PH)
         g_work = 0;                 // anything drawn but not shown yet is covered
     else
         work_show();
-    a = dev_lcd_slot(rows != PH);
-    dev_copy_px(host, a + 0x20u + y * PW * 4u, bytes, expand);
-    dev_lcd_show(a, 0);
+    a = present_slot(rows != PH);
+    core_copy(host, a + 0x20u + y * PW * 4u, bytes, expand);
+    present_show(a, 0);
     g_so.cy = y + rows > g_so.ye ? g_so.ys : y + rows;
-    g_lcd_stat[3]++;
+    g_lcd_stat.core_copies++;
     return 1;
 }
 
@@ -348,17 +348,17 @@ static void lcd_dma_run(void)
         fi = (int16_t)g_ld[LD_FI] - 1;
     }
     if (!en || !fn || es > 4u) {
-        g_lcd_stat[5]++;
+        g_lcd_stat.refused++;
         return;
     }
-    g_lcd_stat[2]++;
-    g_lcd_stat[4] += en * fn;
-    if (!dev_lcd_on() || lcd_dma_rows(src, es, en, fn, ei, fi))
+    g_lcd_stat.dmas++;
+    g_lcd_stat.dma_units += en * fn;
+    if (!g_core.on || lcd_dma_rows(src, es, en, fn, ei, fi))
         return;
     span = ((int64_t)en * (es + ei) + fi) * fn;                 // what the loop below can read
     base = span > 0 && span <= 0x100000 ? guest_pa_ptr(src, (uint32_t)span) : NULL;
     if (!base) {
-        g_lcd_stat[5]++;
+        g_lcd_stat.refused++;
         return;
     }
     p = base;
@@ -395,13 +395,13 @@ void lcd_dma_write(uint32_t off, unsigned size, uint32_t v)
         return;
     start = 0;
     if (size == 4) {
-        if (i == LD_CCR - 1u && (v >> 16 & 0x80u) && !(g_ld[LD_CCR] & 0x80u))
+        if (i == LD_CCR - 1u && (v >> 16 & CCR_ENABLE) && !(g_ld[LD_CCR] & CCR_ENABLE))
             start = 1;
         g_ld[i] = (uint16_t)v;
         if (i + 1u < 32u)
             g_ld[i + 1u] = (uint16_t)(v >> 16);
     } else if (size == 2) {
-        if (i == LD_CCR && (v & 0x80u) && !(g_ld[LD_CCR] & 0x80u))
+        if (i == LD_CCR && (v & CCR_ENABLE) && !(g_ld[LD_CCR] & CCR_ENABLE))
             start = 1;
         g_ld[i] = (uint16_t)v;
     } else {
@@ -411,14 +411,14 @@ void lcd_dma_write(uint32_t off, unsigned size, uint32_t v)
     if (!start)
         return;
     lcd_dma_run();
-    // done at once: channel disabled, block 1 done (an interrupt if CTRL bit 1 enables it)
-    g_ld[LD_CCR] &= (uint16_t)~0x80u;
-    g_ld[LD_CTRL] |= 0x8u;
+    // done at once: channel disabled, block 1 done (an interrupt if CTRL enables it)
+    g_ld[LD_CCR] &= (uint16_t)~CCR_ENABLE;
+    g_ld[LD_CTRL] |= CTRL_DONE;
 }
 
 // IH1 line 25 (Lv1_DMAChLCD): block 1 done with its interrupt enabled
 void lcd_levels(uint32_t *m)
 {
-    if ((g_ld[LD_CTRL] & 0x8u) && (g_ld[LD_CTRL] & 0x2u))
+    if ((g_ld[LD_CTRL] & CTRL_DONE) && (g_ld[LD_CTRL] & CTRL_IRQ_ENABLE))
         m[0] |= 1u << LCD_DMA_LINE;
 }

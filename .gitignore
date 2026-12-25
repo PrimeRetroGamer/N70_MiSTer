@@ -37,3 +37,7 @@ __pycache__/
 /fpga/build_id.v
 /fpga/c5_pin_model_dump.txt
 /fpga/jtag.cdf
+
+# Release archives: published on GitHub, not committed
+/releases/*.zip
+/releases/*.tar

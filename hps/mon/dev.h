@@ -1,86 +1,131 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// The device models behind the phone's registers. xx_read answers a register, or clears *hit to leave it to the store
+// (io.c), xx_write sees a write the store already has. xx_levels sets the interrupt lines that are high in
+// m[line >> 5]: m[0] is IH1, m[1-4] IH2's banks.
 #ifndef N70_DEV_H
 #define N70_DEV_H
 
 #include <stdint.h>
 
+static inline void level_set(uint32_t *m, uint32_t line) { m[line >> 5] |= 1u << (line & 31u); }
+
+// ---- dev.c
 void dev_reset(void);
-void dev_advance(void);             // bring the models up to the current time
-uint64_t dev_next_gt(void);         // global timer value of the next model event, ~0 if none
-uint64_t dev_ticks(void);           // 32 kHz ticks since guest boot
-int dev_irq(void);                  // IH1 nIRQ
-uint32_t dev_irq_fiq(void);
-void dev_tr_wfi(uint32_t t0, uint32_t t1);  // profile 3 trace
-uint32_t dev_tr_t(void);         // bit 0 IRQ, bit 1 FIQ, in one pass
-int dev_subtick_us(uint32_t *us);
 uint32_t dev_read(uint32_t pa, unsigned size, int *hit);
 void dev_write(uint32_t pa, unsigned size, uint32_t v);
-void dev_gpio_input(uint32_t bank, uint32_t pin, int value);
-void dev_keys(uint32_t down);
-void dev_poll(void);
-void dev_keyboard_poll(void);
-void dev_timer_wake(void);
-int dev_fpga_detaching(void);
-int gic_timer_available(void);                // read the FPGA's interrupt levels again (monitor tick)
-int gic_ih_available(void);         // GIC SPI 74 (the core's guest IRQ) is free for core 1
-int dev_ih_native(void);            // the core's interrupt handlers serve the guest (rtl/n70_ih.sv)
-void dev_ih_push(void);             // ... hand them the levels of the sources the monitor models
-uint32_t dev_fpga(int nand);        // the N70 core is loaded: move the keypad (and NAND) there; 1 if it answered
-void dev_pending(uint32_t *p);      // pending lines: p[0] IH1, p[1-4] IH2 banks, p[5] IH1 levels
-int dev_fpga_page(uint32_t pa);     // guest device page served by the FPGA (map it natively)
-uint32_t dev_fpga_read(uint32_t pa, unsigned size);            // an access to such a page from the monitor
-void dev_fpga_write(uint32_t pa, unsigned size, uint32_t v);
-uint32_t dev_osd(void);             // the core's OSD option bits (N70C_OPT_*)
-uint32_t dev_nand_pos(void);        // NAND {readable << 31, page << 10, cursor} if fast reads are on, else 0
-void dev_nand_skip(uint32_t n);     // the NAND cursor on by n bytes
-// lcd.c: the SoSSI panel and the LCD DMA channel
+void dev_levels(uint32_t *m);
+void dev_tick(uint32_t n);              // n more 32 kHz ticks for the larger models
+uint64_t dev_next(void);                // 32 kHz ticks to their next event, ~0 if none
+
+// ---- core.c: the N70 core in the FPGA
+#define KEYPAD_BASE 0xFFFB5000u
+#define KEYPAD_LINE (32u + 1u)
+#define IH1_BASE    0xFFFECB00u
+#define IH2_BASE    0xFFFE0000u
+#define TIMER_PAGE  0xFFFB1000u
+#define NANDC_PAGE  0xFFFBC000u         // NAND controller (0xFFFBCC00); nothing else of the page is used
+#define CONF_PAGE   0xFFFE1000u         // configuration module (pin multiplexing): words keep what was written
+#define FPGA_REG(o)     (*(volatile uint32_t *)(MON_FPGA_REGS_VA + (o)))            // N70C_*
+#define FPGA_DEV(pa, t) (*(volatile t *)(MON_FPGA_VA + ((pa) & 0xFFFFFu)))          // a guest device page's register
+// What it has taken over: the keypad, picture and sound (on), and only at the phone's start the NAND controller and
+// the copying (nand), the first two timers, and the interrupt handlers with the pages around them (ih).
+struct core { int on, nand, timers, ih, watch_main; };
+extern struct core g_core;
+uint32_t core_take(int boot);
+int core_leaving(void);
+int core_page(uint32_t pa);
+uint32_t core_read(uint32_t pa, unsigned size);
+void core_write(uint32_t pa, unsigned size, uint32_t v);
+uint32_t core_osd(void);
+int core_can_copy(void);
+void core_copy(uint32_t src, uint32_t dst, uint32_t bytes, int expand);
+uint32_t core_nand_pos(void);
+void core_nand_skip(uint32_t n);
+
+// ---- ic.c
+void ic_reset(void);
+void ic_hand_over(void);
+uint32_t ic_read(int k, uint32_t off, int *hit);        // k: 0 IH1, 1-4 IH2's banks
+void ic_write(int k, uint32_t off, uint32_t v);
+void ic_raise(uint32_t line);
+int ic_irq(void);
+uint32_t ic_irq_fiq(void);
+void ic_pending(uint32_t *p);
+void ic_push(void);
+void ic_poll(void);
+void ic_timer_wake(void);
+uint32_t ic_ticks_doubled(void);
+int gic_timer_available(void);          // main.c: GIC SPI 75 (the core's timers) is free for core 1
+int gic_ih_available(void);             // GIC SPI 74 (the core's guest IRQ) is
+
+// ---- timer.c
+void timer_reset(void);
+int timer_owns(uint32_t pa);
+uint32_t timer_read(uint32_t pa, int *hit);
+void timer_write(uint32_t pa, uint32_t v);
+void timer_levels(uint32_t *m);
+void dev_advance(void);                 // bring the models up to the current time
+uint64_t dev_next_gt(void);             // global timer value of the next model event, ~0 if none
+uint64_t dev_ticks(void);               // 32 kHz ticks since guest boot
+int dev_subtick_us(uint32_t *us);
+uint32_t dev_tr_t(void);                // the traces' time, 0.1 ms since guest boot
+
+// ---- gpio.c, uart.c, keypad.c, nand.c
+void gpio_reset(void);
+int gpio_owns(uint32_t pa);
+uint32_t gpio_read(uint32_t pa, int *hit);
+void gpio_write(uint32_t pa, uint32_t v);
+void gpio_levels(uint32_t *m);
+void gpio_input(uint32_t bank, uint32_t pin, int value);
+void uart_reset(void);
+int uart_owns(uint32_t pa);
+uint32_t uart_read(uint32_t pa, int *hit);
+void uart_write(uint32_t pa, uint32_t v);
+void uart_input(uint32_t i, const char *s, uint32_t n);
+void keypad_reset(void);
+void keypad_hand_over(void);
+int keypad_level(void);
+uint32_t keypad_read(uint32_t off, int *hit);
+void keypad_write(uint32_t off, uint32_t v);
+void keypad_keys(uint32_t down);
+void keypad_keyboard_poll(void);
+void nand_reset(void);
+uint32_t nand_read(uint32_t off, unsigned size, int *hit);
+void nand_write(uint32_t off, unsigned size, uint32_t v);
+
+// ---- lcd.c: the SoSSI panel and the LCD DMA channel
 void lcd_reset(void);
 uint32_t lcd_sossi_read(uint32_t off, int *hit);
 void lcd_sossi_write(uint32_t off, unsigned size, uint32_t v);
 uint32_t lcd_dma_read(uint32_t off, unsigned size, int *hit);
 void lcd_dma_write(uint32_t off, unsigned size, uint32_t v);
 void lcd_levels(uint32_t *m);
-void lcd_tick(void);
+void lcd_tick(void);                    // monitor tick: show pixels the CPU wrote to the panel
 void lcd_stats(int start);
 int lcd_panel_put(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const volatile uint32_t *pixels);
-// the scan-out slots (dev.c): pixels from +0x20, 176x208 words of 0x00RRGGBB
-int dev_lcd_on(void);               // the core shows the panel
-uint32_t dev_lcd_slot(int keep);    // a free slot to draw into (keep: holding the picture shown); its PA
-void dev_lcd_show(uint32_t pa, int cpu_wrote);  // show it now
-void dev_lcd_backlight(uint32_t level);
-void dev_lcd_tick(void);            // monitor tick: show pixels the CPU wrote to the panel
-uint32_t guest_pa_host(uint32_t pa, uint32_t len);
-void dev_video_present(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                       const volatile uint32_t *pixels);
-int dev_aud(void);                  // the core plays audio
-uint32_t dev_aud_rd(uint32_t off);  // N70C_AUD_* registers
-void dev_aud_wr(uint32_t off, uint32_t v);
-// memory card (mmc.c): the controller, and system DMA channels synchronised to it
+
+// ---- present.c
+void present_reset(void);
+void present_hand_over(void);
+uint32_t present_slot(int keep);
+void present_show(uint32_t pa, int cpu_wrote);
+uint32_t present_count(void);           // frames shown so far
+void present_backlight(uint32_t level);
+void present_profile(uint32_t on);
+
+// ---- mmc.c: the memory card's controller, and system DMA channels synchronised to it
 void mmc_reset(void);
 void mmc_tick(void);
 uint64_t mmc_next(void);
 void mmc_media_tick(void);
 void mmc_profile(int start);
-void dev_lcd_profile(uint32_t mode);
-int dev_can_copy(void);
-void dev_copy(uint32_t src, uint32_t dst, uint32_t bytes);
-void dev_copy_px(uint32_t src, uint32_t dst, uint32_t bytes, int expand);
 void mmc_levels(uint32_t *m);
 int mmc_owns(uint32_t pa);
 uint32_t mmc_read(uint32_t pa, unsigned size, int *hit);
 void mmc_write(uint32_t pa, unsigned size, uint32_t v);
-void dev_uart_input(uint32_t i, const char *s, uint32_t n);
 
-// guest.c: monitor pointer to len bytes of guest RAM at guest PA pa, 0 if not RAM (device DMA)
-uint8_t *guest_pa_ptr(uint32_t pa, uint32_t len);
-
-// ext.c: the larger models (NAND, SSI, DSP), with the same shape
-void dev_ext_reset(void);
-void dev_ext_tick(uint32_t n);
-uint64_t dev_ext_next(void);        // 32 kHz ticks to the next event, ~0 if none
-void dev_ext_levels(uint32_t *m);   // ORs levels into m[line >> 5]
-uint32_t dev_ext_read(uint32_t pa, unsigned size, int *hit);
-void dev_ext_write(uint32_t pa, unsigned size, uint32_t v);
-void dev_ext_gpio(uint32_t bank, uint32_t old, uint32_t now);
+// ---- guest.c, for device DMA: len bytes of guest RAM at guest PA pa, 0 if it isn't RAM
+uint8_t *guest_pa_ptr(uint32_t pa, uint32_t len);       // the monitor's pointer
+uint32_t guest_pa_host(uint32_t pa, uint32_t len);      // the host address (for the core's copy engine)
 
 #endif

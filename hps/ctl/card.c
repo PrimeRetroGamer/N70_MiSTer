@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// The memory card worker, a separate process (card_start.c). It serves the monitor's SD model
+// (hps/mon/mmc.c) from card_store.c, reinserts the card when the folder changes on the MiSTer,
+// and writes the phone's changes back into the folder when the phone goes.
 #define _GNU_SOURCE
-#include "card.h"
-#include "card_store.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -10,12 +11,20 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
+#include "card.h"
+#include "card_store.h"
+#include "ctl.h"
 
 #define CARD_IDLE_MS   100u     // after this long without a request the worker polls less often
 #define CARD_MARK_MS   1000u    // this long after its last write the phone's file updates are complete
 #define CARD_SETTLE_MS 3000u    // folder changes: the card is reinserted after this long without another
+#define CARD_START_MS  15000u   // the loading bar would replace a message sooner after the start
+
+#define NOT_WRITTEN "Memory card not saved yet.\nIt is tried again\nat the next start."
+#define NO_ROOM     "SD card too full to save\nthe card changes. Make room\noutside the memcard folder."
+#define NOT_OPENED  "Memory card can't be opened.\nLog: " F_CARD_LOG
+#define LEFT_OUT    "Card: some names don't fit.\nThey will be lost.\nLog: " F_CARD_LOG
 
 struct worker {
     const char *path;
@@ -29,18 +38,18 @@ struct worker {
     uint32_t reads, writes;
     uint64_t last_write;
     bool started, inserted;
+    bool inserted_once;     // a card was inserted this session
+    unsigned left_said;     // entries left out at the last write-back; noted again only if more
+    bool full_said;         // the note that writes are refused was shown
+    const char *note;       // to be shown at note_at
+    uint64_t note_at;
 };
 
-static uint64_t now_ms(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000u + t.tv_nsec / 1000000u;
-}
+static bool core_there(const struct worker *w) { return !w->core_ready || w->core_ready(); }
 
 static bool attached(const struct worker *w)
 {
-    return !w->io->stop && (!w->core_ready || w->core_ready()) &&
+    return !w->io->stop && core_there(w) &&
            (!w->started || (w->status->magic == N70ST_MAGIC && w->status->state == N70ST_STATE_RUN));
 }
 
@@ -72,7 +81,11 @@ static int request(struct worker *w)
                 error = card_write(w->card, lba, count, w->batch) ? errno : 0;
             if (!error) {
                 w->writes += count;
-                w->last_write = now_ms();
+                w->last_write = mono_ms();
+            } else if ((error == ENOSPC || error == EFBIG) && !w->full_said && w->notice) {
+                w->full_said = true;    // once until a write-back; the phone now sees write errors
+                w->notice(error == ENOSPC ? "MiSTer SD card full.\nPhone card writes stopped." :
+                          "Too many card changes.\nReinsert the memory card\nto save them.");
             }
         }
     }
@@ -99,12 +112,12 @@ static int change_media(struct worker *w, bool insert, bool wait)
     w->io->media = generation;
     if (!wait)
         return 0;
-    uint64_t end = now_ms() + 2000u;
+    uint64_t end = mono_ms() + 2000u;
     while (w->io->media_ack != generation) {
         if (!attached(w))
             return ECANCELED;
         request(w);
-        if (now_ms() >= end)
+        if (mono_ms() >= end)
             return ETIMEDOUT;
         usleep(250);
     }
@@ -115,15 +128,41 @@ static int change_media(struct worker *w, bool insert, bool wait)
     return 0;
 }
 
+static const char *not_written(int error) { return error == ENOSPC ? NO_ROOM : NOT_WRITTEN; }
+
+static void tell_later(struct worker *w, const char *note, uint32_t ms)
+{
+    w->note = note;
+    w->note_at = mono_ms() + ms;
+}
+
+static void tell(struct worker *w)
+{
+    if (w->note && w->notice)
+        w->notice(w->note);
+    w->note = NULL;
+}
+
 static int insert(struct worker *w, bool wait)
 {
     if (w->card)
         return 0;
+    // Inserts after the first get a new serial (card_renew_serial): the phone may remember the card differently.
+    if (w->inserted_once && card_renew_serial(w->path))
+        perror("card: new volume serial");
     w->card = card_open(w->path);
     if (!w->card && errno == ENOENT && (!mkdir(w->path, 0755) || errno == EEXIST))
         w->card = card_open(w->path);
-    if (!w->card)
-        return errno;
+    if (!w->card) {
+        int error = errno;
+        tell_later(w, error == ENOSPC ? NO_ROOM : NOT_OPENED, w->inserted_once ? 0 : CARD_START_MS);
+        return error;
+    }
+    if (card_unsaved(w->card) || card_left_out(w->card))
+        tell_later(w, card_unsaved(w->card) ? not_written(card_unsaved(w->card)) : LEFT_OUT,
+                   w->inserted_once ? 0 : CARD_START_MS);
+    w->inserted_once = true;
+    w->full_said = false;
     int error = change_media(w, true, wait);
     if (error == ECANCELED) {
         card_close(w->card);
@@ -132,14 +171,25 @@ static int insert(struct worker *w, bool wait)
     return error;
 }
 
-// Write the journal back and close the store. On failure the store stays open with its journal.
+// Write the journal back and close the store. On failure the store stays open if it still has its journal.
 static int write_back(struct worker *w)
 {
     if (card_commit(w->card)) {
         int error = errno;
-        fprintf(stderr, "card: write-back failed (%s); the writes stay in the journal\n", strerror(error));
+        fprintf(stderr, "card: write-back failed (%s); it is tried again\n", strerror(error));
+        tell_later(w, not_written(error), 0);
+        if (!card_writable(w->card)) {      // it has begun and can only be finished: the next open goes on with it
+            card_close(w->card);
+            w->card = NULL;
+        }
         return error;
     }
+    w->note = NULL;         // an earlier failure is settled, and the journal is empty again
+    w->full_said = false;
+    unsigned left = card_left_out(w->card);
+    if (left > w->left_said)
+        tell_later(w, LEFT_OUT, 0);
+    w->left_said = left;    // if it drops, a later rise is noted again
     card_close(w->card);
     w->card = NULL;
     return 0;
@@ -155,8 +205,8 @@ static int eject(struct worker *w)
             error = change_media(w, false, true);
             if (error != EBUSY)
                 break;
-            uint64_t until = now_ms() + 100u;
-            while (attached(w) && now_ms() < until) {
+            uint64_t until = mono_ms() + 100u;
+            while (attached(w) && mono_ms() < until) {
                 request(w);
                 usleep(250);
             }
@@ -188,11 +238,13 @@ static int command(struct worker *w, uint32_t op)
     case N70CARD_EJECT: return eject(w);
     case N70CARD_REINSERT: {
         int error = eject(w);
-        if (error) {
-            if (w->card && !w->inserted)
-                change_media(w, true, true);    // the write-back failed: give the phone its card back unchanged
+        if (error && w->card) {
+            if (!w->inserted)
+                change_media(w, true, true);    // the write-back can't begin: give the phone its card back unchanged
             return error;
         }
+        if (error)
+            w->note = NULL;                     // the insert goes on with the write-back and says how it is then
         // Let the driver see removal and dismount the old E: before insertion.
         usleep(400000);
         return insert(w, true);
@@ -277,15 +329,15 @@ int card_worker(const char *dir, volatile struct n70card_io *io, volatile uint32
     watch_reset(&watch, dir);
     // Poll every 250 us while the phone uses the card; after CARD_IDLE_MS without a request, every 2 ms. The
     // phone polls for completion, so an idle card only delays the first sector of the next burst by up to 2 ms.
-    uint64_t boot_deadline = now_ms() + 16000u, last_request = now_ms(), changed_at = 0;
+    uint64_t boot_deadline = mono_ms() + 16000u, last_request = mono_ms(), changed_at = 0;
     bool told_busy = false;
     while (attached(&w)) {
         if (w.status->state == N70ST_STATE_RUN)
             w.started = true;
-        else if (!w.started && now_ms() >= boot_deadline)
+        else if (!w.started && mono_ms() >= boot_deadline)
             break;
         if (request(&w))
-            last_request = now_ms();
+            last_request = mono_ms();
         uint32_t control = io->control;
         if (control != io->control_ack) {
             __sync_synchronize();
@@ -297,10 +349,15 @@ int card_worker(const char *dir, volatile struct n70card_io *io, volatile uint32
             io->control_ack = control;
             printf("card: command %u: %s (read %u, written %u sectors)\n", io->command,
                    error ? strerror(error) : "ok", w.reads, w.writes);
+            if (io->command == N70CARD_REINSERT && w.notice)    // the OSD's item
+                w.notice(error == EBUSY ? "Card busy.\nTry again when idle." :
+                         error ? "Card reinsert failed.\nLog: " F_CARD_LOG : "Card reinserted.");
             if (io->command == N70CARD_REINSERT || io->command == N70CARD_INSERT)
                 watch_reset(&watch, dir);
         }
-        uint64_t now = now_ms();
+        uint64_t now = mono_ms();
+        if (w.note && now >= w.note_at)
+            tell(&w);
         if (w.card && now - w.last_write >= CARD_MARK_MS && card_mark(w.card))
             perror("card: journal mark");
         if (watch_changed(&watch, dir))
@@ -311,13 +368,13 @@ int card_worker(const char *dir, volatile struct n70card_io *io, volatile uint32
             if (error == EBUSY) {
                 changed_at = now;   // the phone is using the card: try again later
                 if (!told_busy && w.notice)
-                    w.notice("Memory card in use.\nIts changes load when idle.");
+                    w.notice("Card busy.\nReloads when idle.");
                 told_busy = true;
             } else {
                 changed_at = 0;
                 told_busy = false;
                 if (!error && w.notice)
-                    w.notice("Memory card refreshed");
+                    w.notice("Card refreshed.");
             }
             watch_reset(&watch, dir);
         }
@@ -325,9 +382,13 @@ int card_worker(const char *dir, volatile struct n70card_io *io, volatile uint32
     }
     if (watch >= 0)
         close(watch);
-    // The phone is gone (core change, stop): write back what it wrote up to its last mark.
+    // The phone is gone: write back up to the last mark. If it shut itself down, all its writes are complete and
+    // marked; after a core change, stop or fault, what came after the last mark may be half done.
+    if (w.card && core_there(&w) && w.status->restart_req && card_mark(w.card))
+        perror("card: journal mark");
     if (w.card)
         write_back(&w);
+    tell(&w);
     card_close(w.card);
     printf("card: worker stopped (read %u, written %u sectors)\n", w.reads, w.writes);
     return 0;

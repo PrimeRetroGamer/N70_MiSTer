@@ -22,7 +22,7 @@ fwd_svc:    .word 0x08
 fwd_pabt_t: .word 0x0C
 fwd_dabt:   .word 0x10
 fwd_irq:    .word 0x18
-@ SVC goes straight to the guest (fwd_svc) unless the executive-call log is on (svc_stub; guest.c svc_log)
+@ SVC goes straight to the guest (fwd_svc) unless the executive-call log is on (svc_stub; svclog.c)
 .globl svc_vec
 svc_vec:    .word 0x08
 
@@ -85,7 +85,7 @@ STUB dabt_stub, 3, __abt_top, trap_dabt_c, fwd_dabt, 0
 @ trap_irq_c steps lr back by 4 when it resumes the guest itself
 STUB irq_stub, 2, __irq_top, trap_irq_c, fwd_irq, 0
 
-@ Monitor-mode vectors (MVBAR): SMC is the trap for the I/O instructions guest.c smc_patch rewrote. The A9 is in the
+@ Monitor-mode vectors (MVBAR): SMC is the trap for the I/O instructions sites.c rewrote. The A9 is in the
 @ Secure state, and the guest never uses Monitor mode, so lr_mon, spsr_mon and sp_mon are the monitor's own: the
 @ guest's banked registers of every mode stay as they were (an abort trap overwrites lr_abt and spsr_abt).
 .balign 32
@@ -166,16 +166,6 @@ bank_spsr:
     orr     r3, r3, r0
     msr     cpsr_c, r3
     mrs     r0, spsr
-    msr     cpsr_c, r2
-    bx      lr
-
-.globl bank_spsr_put
-bank_spsr_put:
-    mrs     r2, cpsr
-    bic     r3, r2, #0x1F
-    orr     r3, r3, r0
-    msr     cpsr_c, r3
-    msr     spsr_cxsf, r1
     msr     cpsr_c, r2
     bx      lr
 

@@ -29,7 +29,6 @@ from collections import defaultdict, OrderedDict
 
 TARGETS = {b'\x00\x00\x00': 'cmt', b'\x01\x01\x00': 'ape'}
 
-
 def xor16(data):
     if len(data) % 2:
         data += b'\0'
@@ -37,7 +36,6 @@ def xor16(data):
     for (w,) in struct.iter_unpack('>H', data):
         x ^= w
     return x
-
 
 def parse(path):
     d = open(path, 'rb').read()
@@ -85,13 +83,11 @@ def parse(path):
         o = start + b['len']
     return dict(path=path, header_ok=hdr_ok, tlvs=tlvs, blocks=blocks, size=len(d))
 
-
 def tlv_text(v):
     s = v.rstrip(b'\0')
     if s and all(32 <= c < 127 or c in (9, 10, 13) for c in s):
         return repr(s.decode())
     return v.hex()
-
 
 def info(f):
     print(f"== {f['path']}  ({f['size']} bytes, header {'ok' if f['header_ok'] else 'BAD'})")
@@ -114,7 +110,6 @@ def info(f):
     for k, (a, e, n, c) in regions.items():
         rng = f'{a:#010x}-{e:#010x}' if e else '(no address)'
         print(f'   {k[0]:4} {k[1]:8} {k[2]:12} {rng}  {n:#x} bytes in {c} blocks')
-
 
 def extract(outdir, files, certs):
     os.makedirs(outdir, exist_ok=True)
@@ -152,7 +147,6 @@ def extract(outdir, files, certs):
         lo = 0 if tgt in ('cmt', 'ape') else parts[0][0]
         hi = max(a + len(dat) for a, dat, _ in parts)
         img = bytearray(b'\xFF' * (hi - lo))
-        owner = {}
         overlaps = 0
         prev_end, prev_src = -1, None
         for a, dat, src in parts:
@@ -177,9 +171,7 @@ def extract(outdir, files, certs):
     for w in manifest['warnings'][:20]:
         print('  !', w)
 
-
 APE_CERTS = ('X-LOADER', 'SOS')     # components signed for the OMAP (APE) side
-
 
 def key_targets(blocks):
     """Each signing key signs components of one flash only: APE if it signs the
@@ -190,10 +182,8 @@ def key_targets(blocks):
             names[b['keyhash']].add(b['name'])
     return {k: 'ape' if any(n.startswith(APE_CERTS) for n in ns) else 'cmt' for k, ns in names.items()}
 
-
 def cert_target(cert, blocks):
     return key_targets(blocks)[cert['keyhash']]
-
 
 def choose_cert_set(blocks, idx):
     """Per flash target, the idx-th signing key (file order) of its certificates."""
@@ -204,7 +194,6 @@ def choose_cert_set(blocks, idx):
             per[kt[b['keyhash']]].append(b['keyhash'])
     return {hs[idx] for hs in per.values() if idx < len(hs)}
 
-
 def merge_spans(spans):
     out = []
     for s, e, src in sorted(spans):
@@ -213,7 +202,6 @@ def merge_spans(spans):
         else:
             out.append([s, e, src])
     return out
-
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -228,7 +216,6 @@ def main():
             info(f)
     else:
         extract(a.outdir, files, None if a.certs == 'none' else int(a.certs))
-
 
 if __name__ == '__main__':
     main()

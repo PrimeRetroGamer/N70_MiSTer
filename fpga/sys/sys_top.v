@@ -1367,7 +1367,6 @@ cyclonev_hps_interface_peripheral_i2c hdmi_i2c
 		.hs_in(hdmi_hs_mask),
 		.vs_in(hdmi_vs_mask),
 		.de_in(hdmi_de_mask),
-		.widen_pixels(1'b0),
 
 		.dout(hdmi_data_osd),
 		.hs_out(hdmi_hs_osd),
@@ -1575,17 +1574,19 @@ scanlines #(0) VGA_scanlines
 
 wire [23:0] vga_data_osd;
 wire        vga_vs_osd, vga_hs_osd, vga_de_osd;
-// Size the analog OSD for the N70's 320-pixel raster (eight clocks per
-// source pixel). Measuring only the 176-pixel LCD area yields two clocks
-// per OSD pixel instead of five. Direct Video shares this instance, so it
-// retains the original sizing while it drives the HDMI port.
+// VGA_DE covers only the phone's picture (176x208), which is what the scaler takes. The analog OSD gets the whole
+// 320x240 raster, so it has the size and place it has on other cores. Direct Video shares this instance and keeps
+// the picture's own DE. The three flip-flops are VGA_scanlines' delay.
+wire de_full;
+reg  [2:0] de_full_d;
+always @(posedge clk_vid) de_full_d <= {de_full_d[1:0], de_full};
 `ifdef MISTER_DEBUG_NOHDMI
-wire vga_wide_osd = 1'b1;
+wire vga_osd_de = de_full_d[2];
 assign hdmi_osd_menu = 1'b0;
 `else
-wire vga_wide_osd = !direct_video;
+wire vga_osd_de = direct_video ? vga_de_sl : de_full_d[2];
 `endif
-osd #(.OSD_MIN_PIXEL_CLOCKS(22'd5)) vga_osd
+osd vga_osd
 (
 	.clk_sys(clk_sys),
 
@@ -1598,8 +1599,7 @@ osd #(.OSD_MIN_PIXEL_CLOCKS(22'd5)) vga_osd
 	.din(vga_data_sl),
 	.hs_in(vga_hs_sl),
 	.vs_in(vga_vs_sl),
-	.de_in(vga_de_sl),
-	.widen_pixels(vga_wide_osd),
+	.de_in(vga_osd_de),
 
 	.dout(vga_data_osd),
 	.hs_out(vga_hs_osd),
@@ -2066,6 +2066,7 @@ emu emu
 	.HYB_IRQ(hyb_irq),
 	.HYB_FIQ(hyb_fiq),
 	.HYB_STATUS(hyb_status),
+	.HYB_VGA_DE_FULL(de_full),
 	.HYB_AXI_AWADDR(hyb_awaddr),
 	.HYB_AXI_AWVALID(hyb_awvalid),
 	.HYB_AXI_AWREADY(hyb_awready),

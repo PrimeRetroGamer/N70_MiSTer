@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// The memory card between the monitor (mon/mmc.c) and the card worker (ctl/card.c): requests in shared DDR.
 #ifndef N70_CARD_IO_H
 #define N70_CARD_IO_H
 
@@ -8,7 +9,7 @@
 #define N70CARD_SECTORS (2u * 1024u * 1024u)
 #define N70CARD_BATCH 128u
 #define N70CARD_BUFFER (N70CARD_SECTOR * N70CARD_BATCH)
-#define N70CARD_MAGIC 0x4443374eu     // "N7CD"
+#define N70CARD_MAGIC 0x4443374Eu     // "N7CD"
 #define N70CARD_READ 1u
 #define N70CARD_WRITE 2u
 #define N70CARD_WP 1u

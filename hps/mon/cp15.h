@@ -15,7 +15,6 @@ enum cp15_act_kind {
     CP15_ACT_MMU_MODE,
     CP15_ACT_SHADOW_RESET,
     CP15_ACT_VECTOR_BASE,
-    CP15_ACT_ALIGN_MODE,
     CP15_ACT_SET_DACR,
     CP15_ACT_CLEAN_D_MVA,
     CP15_ACT_INV_D_MVA,
@@ -50,7 +49,6 @@ struct cp15_state {
     uint32_t fcse;
     uint32_t ctxid;
     uint32_t c15[8];
-    uint32_t mon_domain;
 };
 
 struct cp15_action {
@@ -65,7 +63,7 @@ struct cp15_result {
     struct cp15_action act[CP15_MAX_ACT];
 };
 
-void cp15_reset(struct cp15_state *s, uint32_t mon_domain);
+void cp15_reset(struct cp15_state *s);
 struct cp15_result cp15_exec(struct cp15_state *s, uint32_t insn, uint32_t rd_value, uint32_t nzcv);
 
 #endif

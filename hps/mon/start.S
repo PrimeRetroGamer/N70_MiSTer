@@ -3,68 +3,83 @@
 .syntax unified
 .arm
 #include "../common/n70_platform.h"
+
+@ first-level section entries for the boot table: domain 0, PL1 access only
+@ SECT_WB_OWB: normal memory, inner and outer write-back (a comment on its line would end up in the macro)
+#define SECT_WB_OWB     0x5406
+#define SECT_XN         0x10
+
 .section .text.start,"ax"
 
-@ runs at PA 0x38000000 with the MMU off until the jump to va_entry: PC-relative code only
+@ Core 1 comes out of reset here, at PL_MON_BASE, with the MMU off; the image is linked at MON_VA. Only PC-relative
+@ code until the jump to va_entry.
 .globl _start
 _start:
-    b       1f
-    @ image word 1: ngl reset-starts core 1 here on a park-less return only when it reads this marker
-    .word   PL_C1RST_MARK
-    .word   PL_TT_MARK
-1:  cpsid   aif, #0x13
-    @ the flag means core 1 restores its banked GIC words and stops; no monitor init runs
-    ldr     r0, =PL_C1RST_FLAG
-    ldr     r1, [r0]
-    ldr     r2, =PL_C1RST_ARM
-    cmp     r1, r2
-    beq     c1rst
+    cpsid   aif, #0x13
+    @ SCTLR: MMU, alignment checks, D-cache, SWP, branch prediction, I-cache, high vectors, big endian, TEX remap,
+    @ access flag and Thumb exceptions off, whatever Linux left
     mrc     p15, 0, r0, c1, c0, 0
     ldr     r1, =0x72003C07
     bic     r0, r0, r1
     mcr     p15, 0, r0, c1, c0, 0
     isb
     mov     r0, #0
-    mcr     p15, 0, r0, c7, c5, 0
+    mcr     p15, 0, r0, c7, c5, 0       @ I-cache, branch predictor, TLB
     mcr     p15, 0, r0, c7, c5, 6
     mcr     p15, 0, r0, c8, c7, 0
     dsb
     isb
     bl      dcache_inval_all
+    @ ACTLR: out of SMP (no cache or TLB maintenance broadcast to and from Linux's core), prefetch hints off
     mrc     p15, 0, r0, c1, c0, 1
     bic     r0, r0, #0x47
     mcr     p15, 0, r0, c1, c0, 1
     mov     r0, #0
-    mcr     p15, 0, r0, c1, c0, 2
+    mcr     p15, 0, r0, c1, c0, 2       @ CPACR: VFP off
     isb
 
-    ldr     r4, =0x38104000
+    @ The L2's lines of the image and the tables are an earlier run's: dropped before the MMU is on. From then on both
+    @ have one cache setting for good. If it changed later, a line could be read back older than it was written.
+    ldr     r0, =PL_L2C_PA
+    ldr     r1, =PL_MON_BASE
+    ldr     r2, =PL_OWB4_HI
+1:  str     r1, [r0, #0x770]            @ invalidate by address
+    add     r1, r1, #32
+    cmp     r1, r2
+    blo     1b
+    mov     r1, #0
+    str     r1, [r0, #0x730]            @ sync
+    dsb
+
+    @ the boot table at PL_TT_BASE: the image's megabyte at its load address and at its linked address, and the
+    @ table's own megabyte after it (main.c map_window then maps everything)
+    ldr     r4, =PL_TT_BASE
     add     r1, r4, #0x4000
     mov     r0, r4
     mov     r2, #0
 1:  str     r2, [r0], #4
     cmp     r0, r1
     blo     1b
-    ldr     r2, =0x38004406
-    str     r2, [r4, #(0x380 * 4)]
+    ldr     r2, =PL_MON_BASE + SECT_WB_OWB
+    str     r2, [r4, #((PL_MON_BASE >> 20) * 4)]
     ldr     r3, =_start
     lsr     r3, r3, #20
     str     r2, [r4, r3, lsl #2]
-    ldr     r2, =0x38104416
+    ldr     r2, =PL_MON_BASE + 0x100000 + SECT_WB_OWB + SECT_XN
     add     r3, r3, #1
     str     r2, [r4, r3, lsl #2]
     dsb
 
     mov     r0, #1
-    mcr     p15, 0, r0, c3, c0, 0
+    mcr     p15, 0, r0, c3, c0, 0       @ DACR: domain 0 Client
     mov     r0, #0
-    mcr     p15, 0, r0, c2, c0, 2
-    mcr     p15, 0, r0, c13, c0, 1
-    orr     r0, r4, #0x40
+    mcr     p15, 0, r0, c2, c0, 2       @ TTBCR: TTBR0 translates everything
+    mcr     p15, 0, r0, c13, c0, 1      @ CONTEXTIDR
+    orr     r0, r4, #0x48               @ TTBR0: the walk reads inner and outer write-back: an L1 clean is enough
     mcr     p15, 0, r0, c2, c0, 0
     isb
     mrc     p15, 0, r0, c1, c0, 0
-    ldr     r1, =0x1C07
+    ldr     r1, =0x1C07                 @ MMU, alignment checks, D-cache, SWP, branch prediction, I-cache
     orr     r0, r0, r1
     dsb
     mcr     p15, 0, r0, c1, c0, 0
@@ -74,7 +89,7 @@ _start:
 
 va_entry:
     ldr     r0, =vectors
-    mcr     p15, 0, r0, c12, c0, 0
+    mcr     p15, 0, r0, c12, c0, 0      @ VBAR
     isb
     cps     #0x1B
     ldr     sp, =__und_top
@@ -87,7 +102,7 @@ va_entry:
     @ Monitor mode (vectors.S smc_stub): the guest never runs in it; it shares the Abort stack (neither nests in
     @ the other: both are entered from the guest only)
     ldr     r0, =mon_vectors
-    mcr     p15, 0, r0, c12, c0, 1
+    mcr     p15, 0, r0, c12, c0, 1      @ MVBAR
     cps     #0x16
     ldr     sp, =__abt_top
     cps     #0x13
@@ -101,61 +116,6 @@ va_entry:
     bl      mon_main
 3:  wfe
     b       3b
-.ltorg
-
-@ MMU and caches off: g_gic_c1rst is read at its PA, found from the PC-relative and linked _start
-c1rst:
-    @ the monitor's outer write-back ranges out of the L2 (main.c park does the same)
-    ldr     r0, =PL_L2C_PA + 0x7F0
-    ldr     r1, =PL_OWB0_LO
-    ldr     r2, =PL_OWB0_HI
-    bl      c1rst_l2
-    ldr     r1, =PL_OWB1_LO
-    ldr     r2, =PL_OWB1_HI
-    bl      c1rst_l2
-    ldr     r1, =PL_OWB2_LO
-    ldr     r2, =PL_OWB2_HI
-    bl      c1rst_l2
-    ldr     r1, =PL_OWB3_LO
-    ldr     r2, =PL_OWB3_HI
-    bl      c1rst_l2
-    ldr     r1, =PL_OWB4_LO
-    ldr     r2, =PL_OWB4_HI
-    bl      c1rst_l2
-    ldr     r0, =PL_L2C_PA + 0x730
-    mov     r1, #0
-    str     r1, [r0]
-    dsb
-    adr     r5, _start
-    ldr     r6, =_start
-    sub     r5, r5, r6
-    ldr     r4, =g_gic_c1rst
-    add     r4, r4, r5
-    ldr     r7, =g_gic_c1rst_n
-    add     r7, r7, r5
-    ldr     r7, [r7]
-1:  subs    r7, r7, #1
-    bmi     2f
-    ldmia   r4!, {r0, r1, r2}
-    cmp     r2, #0
-    streq   r1, [r0]
-    strbne  r1, [r0]
-    dsb
-    b       1b
-2:  ldr     r0, =PL_C1RST_DONE
-    ldr     r1, =PL_C1RST_DONE_V
-    str     r1, [r0]
-    dsb
-3:  wfe
-    b       3b
-
-@ r0: PL310 operation register, lines [r1, r2)
-c1rst_l2:
-    str     r1, [r0]
-    add     r1, r1, #32
-    cmp     r1, r2
-    blo     c1rst_l2
-    bx      lr
 .ltorg
 
 .macro DCSW name, insn
@@ -177,8 +137,8 @@ c1rst_l2:
 .endm
 
 DCSW dcache_inval_all, "mcr p15, 0, r3, c7, c6, 2"
-// Clean every L1 line in the same way and set order as DCSW. This is the hot
-// maintenance path for guest CP15 operations and new shadow page tables.
+@ Clean every L1 line in the same way and set order as DCSW. This is the hot
+@ maintenance path for guest CP15 operations and new shadow page tables.
 .globl dcache_clean_all
 dcache_clean_all:
     mov     r3, #0
@@ -190,7 +150,7 @@ dcache_clean_all:
     .endr
     subs    r2, r2, #1
     bne     2b
-    // Undo the set overflow and advance the two-bit way. Carry marks wrap.
+    @ Undo the set overflow and advance the two-bit way. Carry marks wrap.
     sub     r3, r3, #0x2000
     adds    r3, r3, #0x40000000
     bcc     1b

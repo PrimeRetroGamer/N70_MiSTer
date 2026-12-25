@@ -29,6 +29,7 @@ retained as received and must not be removed.
 | Component | Location | Copyright | License |
 |---|---|---|---|
 | NGage-MiSTer (hybrid ARM core approach, monitor boot and trap entry, CP15 and load/store emulation, CPU1 control, FAT builder, audio player) | adapted in `hps/mon/start.S`, `hps/mon/vectors.S`, `hps/mon/link.ld`, `hps/mon/cp15.*`, `hps/mon/ldst.*`, `hps/ctl/cpu1.*`, `hps/ctl/n70_fat*`, `hps/common/n70_platform.h`, `fpga/rtl/n70_audio.sv` | NGage-MiSTer authors | GPL-3.0-or-later |
+| AXI-3 to AXI4-Lite adapter, from BigMig | `fpga/sys/h2f_axi3_to_lite.v` | Ruben Aparicio | GPL-3.0-or-later |
 | MiSTer framework (`sys/`) | `fpga/sys/` | Sorgelig and the MiSTer-devel contributors, as stated per file | GPL-2.0-or-later or GPL-3.0-or-later as stated per file ([GPL-2.0](LICENSES/GPL-2.0-or-later.txt), [GPL-3.0](LICENSES/GPL-3.0-or-later.txt)) |
 | MiSTer SD card module | `fpga/sys/sd_card.sv` | as stated in the file | LGPL-3.0-or-later ([text](LICENSES/LGPL-3.0-or-later.txt)) |
 | Avalon scaler (ascal) | `fpga/sys/ascal.vhd` | TEMLIB 2018-2020 | permissive notice in the file header |
@@ -39,8 +40,8 @@ retained as received and must not be removed.
 ### 2.2 Not included in source form; fetched and linked when building the Linux programs
 
 The source of these works is not in this repository. The build scripts
-(`hps/ctl/build_aud.sh`, `hps/ctl/build_video.sh`, `hps/ctl/build_amr.sh`, `hps/ctl/build_net.sh`,
-`hps/midi/build_ffmpeg.sh`, `hps/release_linux.sh`, `hps/main/build.sh`) fetch them at the versions given below
+(`hps/dec/build.sh`, `hps/dec/build_video.sh`, `hps/dec/build_amr.sh`, `hps/net/build.sh`,
+`hps/midi/build_ffmpeg.sh`, `hps/release.sh`, `hps/main/build.sh`) fetch them at the versions given below
 and in `hps/main/UPSTREAM`, with SHA-256 checksums or commit pins in the build scripts. The libraries are statically linked into `n70midid`,
 `n70aud`, `n70vid` and `n70net`; Main_MiSTer is the base of `MiSTer_n70`.
 These binaries are distributed in `releases/` and in the release archive (section 2.3). Anyone who distributes them must comply
@@ -67,14 +68,14 @@ with each license below, including providing the corresponding source code and l
 
 | File | Built from | Contains |
 |---|---|---|
-| `_Console/N70_<date>.rbf` | `fpga/` | this project and the components of 2.1 that are in `fpga/` |
+| `_Phone/N70_<date>.rbf` | `fpga/` | this project and the components of 2.1 that are in `fpga/` |
 | `MiSTer_n70` | Main_MiSTer at `hps/main/UPSTREAM`, `hps/main/n70.patch`, `hps/main/support/n70/` | Main_MiSTer and its libraries (2.2) |
 | `games/N70/bin/n70mon.bin` | `hps/mon/` | this project and the NGage-MiSTer code of 2.1 |
 | `games/N70/bin/n70ctl` | `hps/ctl/` | this project, the NGage-MiSTer code of 2.1, the GNU C Library |
-| `games/N70/bin/n70aud` | `hps/ctl/` | FFmpeg (decoder build), FAAD2, minimp3, OpenCORE AMR, the GNU C Library |
-| `games/N70/bin/n70vid` | `hps/ctl/` | FFmpeg (decoder build), the GNU C Library |
-| `games/N70/bin/n70midid` | `hps/ctl/`, `hps/midi/` | NeoBAE with this project's patches, adpcm-xq, the Sun G.72x code, FFmpeg (audio build), OpenCORE AMR, the GNU C Library |
-| `games/N70/bin/n70net` | `hps/ctl/` | libslirp, GLib, PCRE2, the GNU C Library |
+| `games/N70/bin/n70aud` | `hps/dec/` | FFmpeg (decoder build), FAAD2, minimp3, OpenCORE AMR, the GNU C Library |
+| `games/N70/bin/n70vid` | `hps/dec/` | FFmpeg (decoder build), the GNU C Library |
+| `games/N70/bin/n70midid` | `hps/midi/` | NeoBAE with this project's patches, adpcm-xq, the Sun G.72x code, FFmpeg (audio build), OpenCORE AMR, the GNU C Library |
+| `games/N70/bin/n70net` | `hps/net/` | libslirp, GLib, PCRE2, the GNU C Library |
 | `games/N70/bin/*.py` | `tools/` | this project |
 | `games/N70/licenses/` | `LICENSE`, `NOTICE.md`, `LICENSES/` | this notice and every license text it names |
 

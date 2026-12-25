@@ -13,28 +13,26 @@
 #define ROOT_OFF   (N70_ROOT_LBA * N70CARD_SECTOR)
 #define ROOT_SLOTS (N70_ROOT_SECTORS * N70CARD_SECTOR / 32u)
 #define DATA_OFF   (N70_DATA_LBA * N70CARD_SECTOR)
-#define STAMP_DATE 0x2f47u
-#define MAX_DEPTH  101
+#define STAMP_DATE 0x2F47u
 #define DIR_CHUNK  2048u
 #define VOL_LABEL  "N70 CARD   "
 
 // boot code bytes from FreeBSD newfs_msdos, BSD-2-Clause, see LICENSES/BSD-2-Clause-newfs_msdos.txt
 static const uint8_t g_boot_head[145] = {
-    0xeb, 0x3c, 0x90, 0x42, 0x53, 0x44, 0x20, 0x20, 0x34, 0x2e, 0x34, 0x00, 0x02, 0x04, 0x01, 0x00,
-    0x02, 0x00, 0x02, 0x00, 0x00, 0xf0, 0x80, 0x00, 0x20, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x29, 0xf5, 0x14, 0xb4, 0xc4, 0x4e, 0x47, 0x41, 0x47, 0x45,
-    0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x46, 0x41, 0x54, 0x31, 0x36, 0x20, 0x20, 0x20, 0xfa, 0x31,
-    0xc0, 0x8e, 0xd0, 0xbc, 0x00, 0x7c, 0xfb, 0x8e, 0xd8, 0xe8, 0x00, 0x00, 0x5e, 0x83, 0xc6, 0x19,
-    0xbb, 0x07, 0x00, 0xfc, 0xac, 0x84, 0xc0, 0x74, 0x06, 0xb4, 0x0e, 0xcd, 0x10, 0xeb, 0xf5, 0x30,
-    0xe4, 0xcd, 0x16, 0xcd, 0x19, 0x0d, 0x0a, 0x4e, 0x6f, 0x6e, 0x2d, 0x73, 0x79, 0x73, 0x74, 0x65,
-    0x6d, 0x20, 0x64, 0x69, 0x73, 0x6b, 0x0d, 0x0a, 0x50, 0x72, 0x65, 0x73, 0x73, 0x20, 0x61, 0x6e,
-    0x79, 0x20, 0x6b, 0x65, 0x79, 0x20, 0x74, 0x6f, 0x20, 0x72, 0x65, 0x62, 0x6f, 0x6f, 0x74, 0x0d,
-    0x0a,
+    0xEB, 0x3C, 0x90, 0x42, 0x53, 0x44, 0x20, 0x20, 0x34, 0x2E, 0x34, 0x00, 0x02, 0x04, 0x01, 0x00,
+    0x02, 0x00, 0x02, 0x00, 0x00, 0xF0, 0x80, 0x00, 0x20, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x29, 0xF5, 0x14, 0xB4, 0xC4, 0x4E, 0x47, 0x41, 0x47, 0x45,
+    0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x46, 0x41, 0x54, 0x31, 0x36, 0x20, 0x20, 0x20, 0xFA, 0x31,
+    0xC0, 0x8E, 0xD0, 0xBC, 0x00, 0x7C, 0xFB, 0x8E, 0xD8, 0xE8, 0x00, 0x00, 0x5E, 0x83, 0xC6, 0x19,
+    0xBB, 0x07, 0x00, 0xFC, 0xAC, 0x84, 0xC0, 0x74, 0x06, 0xB4, 0x0E, 0xCD, 0x10, 0xEB, 0xF5, 0x30,
+    0xE4, 0xCD, 0x16, 0xCD, 0x19, 0x0D, 0x0A, 0x4E, 0x6F, 0x6E, 0x2D, 0x73, 0x79, 0x73, 0x74, 0x65,
+    0x6D, 0x20, 0x64, 0x69, 0x73, 0x6B, 0x0D, 0x0A, 0x50, 0x72, 0x65, 0x73, 0x73, 0x20, 0x61, 0x6E,
+    0x79, 0x20, 0x6B, 0x65, 0x79, 0x20, 0x74, 0x6F, 0x20, 0x72, 0x65, 0x62, 0x6F, 0x6F, 0x74, 0x0D,
+    0x0A,
 };
 
 struct node {
     int32_t parent, next, child, last;
-    int32_t ent;
     uint32_t cluster, nclus, slots;
     const char *name;
     uint16_t nlen;
@@ -48,8 +46,6 @@ struct ctx {
     const struct n70_sink *sink;
     struct n70_report *rep;
     int n;
-    int extra;
-    int nn;
     struct node *nd;
     uint8_t *fat;
 };
@@ -103,13 +99,13 @@ static int u8next(const uint8_t *s, size_t n, uint32_t *cp)
         *cp = c;
         return 1;
     }
-    if (c >= 0xc2 && c < 0xe0) {
+    if (c >= 0xC2 && c < 0xE0) {
         len = 2;
-        c &= 0x1f;
-    } else if (c >= 0xe0 && c < 0xf0) {
+        c &= 0x1F;
+    } else if (c >= 0xE0 && c < 0xF0) {
         len = 3;
-        c &= 0x0f;
-    } else if (c >= 0xf0 && c < 0xf5) {
+        c &= 0x0F;
+    } else if (c >= 0xF0 && c < 0xF5) {
         len = 4;
         c &= 0x07;
     } else {
@@ -118,11 +114,11 @@ static int u8next(const uint8_t *s, size_t n, uint32_t *cp)
     if ((size_t)len > n)
         return 0;
     for (i = 1; i < len; i++) {
-        if ((s[i] & 0xc0) != 0x80)
+        if ((s[i] & 0xC0) != 0x80)
             return 0;
-        c = (c << 6) | (s[i] & 0x3f);
+        c = (c << 6) | (s[i] & 0x3F);
     }
-    if ((len == 3 && (c < 0x800 || (c >= 0xd800 && c < 0xe000))) || (len == 4 && (c < 0x10000 || c > 0x10ffff)))
+    if ((len == 3 && (c < 0x800 || (c >= 0xD800 && c < 0xE000))) || (len == 4 && (c < 0x10000 || c > 0x10FFFF)))
         return 0;
     *cp = c;
     return len;
@@ -138,13 +134,15 @@ static int name_u16(const char *name, size_t len)
     while (i < len) {
         uint32_t cp;
         int k = u8next((const uint8_t *)name + i, len - i, &cp);
-        if (!k || cp < 0x20 || cp == 0x7f || (cp < 0x80 && strchr("\"*:<>?\\|", (int)cp)))
+        if (!k || cp < 0x20 || cp == 0x7F || (cp < 0x80 && strchr("\"*:<>?\\|", (int)cp)))
             return -1;
         n += cp >= 0x10000 ? 2 : 1;
         i += (size_t)k;
     }
     return n > 255 ? -1 : n;
 }
+
+int n70_fat_name_ok(const char *name) { return name_u16(name, strlen(name)) >= 0; }
 
 static int to_u16(const char *name, size_t len, uint16_t *out)
 {
@@ -157,8 +155,8 @@ static int to_u16(const char *name, size_t len, uint16_t *out)
         i += (size_t)k;
         if (cp >= 0x10000) {
             cp -= 0x10000;
-            out[n++] = (uint16_t)(0xd800 + (cp >> 10));
-            out[n++] = (uint16_t)(0xdc00 + (cp & 0x3ff));
+            out[n++] = (uint16_t)(0xD800 + (cp >> 10));
+            out[n++] = (uint16_t)(0xDC00 + (cp & 0x3FF));
         } else {
             out[n++] = (uint16_t)cp;
         }
@@ -176,7 +174,7 @@ static int up(int c)
     return c >= 'a' && c <= 'z' ? c - 32 : c;
 }
 
-static int plain83(const char *name, size_t len, int fold)
+static int plain83(const char *name, size_t len)
 {
     size_t dot = len, ext;
 
@@ -190,7 +188,7 @@ static int plain83(const char *name, size_t len, int fold)
     if (dot == 0 || dot > 8 || ext > 3 || (dot != len && ext == 0))
         return 0;
     for (size_t i = 0; i < len; i++)
-        if (i != dot && !short_char(fold ? up((unsigned char)name[i]) : (unsigned char)name[i]))
+        if (i != dot && !short_char((unsigned char)name[i]))
             return 0;
     return 1;
 }
@@ -209,7 +207,7 @@ static void plain_short(const char *name, size_t len, uint8_t sn[11])
         sn[8 + i - dot - 1] = (uint8_t)up((unsigned char)name[i]);
 }
 
-static int tail_short(const char *name, size_t len, int tail, uint8_t sn[11])
+static void tail_short(const char *name, size_t len, int tail, uint8_t sn[11])
 {
     char base[8], ext[3], t[8];
     int nb = 0, ne = 0, tl, keep;
@@ -246,7 +244,6 @@ static int tail_short(const char *name, size_t len, int tail, uint8_t sn[11])
     memcpy(sn, base, (size_t)(nb < keep ? nb : keep));
     memcpy(sn + (nb < keep ? nb : keep), t, (size_t)tl);
     memcpy(sn + 8, ext, (size_t)ne);
-    return 0;
 }
 
 static void link_child(struct ctx *c, int parent, int node)
@@ -261,18 +258,17 @@ static void link_child(struct ctx *c, int parent, int node)
     p->last = node;
 }
 
-static void init_node(struct ctx *c, int node, int parent, const char *name, size_t len, int u16, int is_dir, int ent)
+static void init_node(struct ctx *c, int node, int parent, const char *name, size_t len, int u16, int is_dir)
 {
     struct node *n = &c->nd[node];
 
     memset(n, 0, sizeof *n);
     n->child = n->last = n->next = -1;
-    n->ent = ent;
     n->name = name;
     n->nlen = (uint16_t)len;
     n->u16 = (uint8_t)u16;
     n->is_dir = (uint8_t)is_dir;
-    n->lfn = !plain83(name, len, 0);   // any lowercase keeps a long name, so the card keeps the folder's case
+    n->lfn = !plain83(name, len);      // any lowercase keeps a long name, so the card keeps the folder's case
     link_child(c, parent, node);
 }
 
@@ -293,69 +289,31 @@ static int find_entry(struct ctx *c, const char *path)
     return -1;
 }
 
-static int link_all(struct ctx *c, int dry)
+// The tree of the source's entries: sorted, each folder among them and so before what is in it
+static int link_all(struct ctx *c)
 {
-    int st_node[MAX_DEPTH];
-    const char *st_name[MAX_DEPTH];
-    size_t st_len[MAX_DEPTH];
-    int sd = 0;
-    int next = 1 + c->n;
-    const char *prev = NULL;
-
-    c->extra = 0;
-    if (!dry) {
-        memset(&c->nd[0], 0, sizeof c->nd[0]);
-        c->nd[0].child = c->nd[0].last = c->nd[0].next = c->nd[0].parent = c->nd[0].ent = -1;
-        c->nd[0].is_dir = 1;
-    }
+    c->nd[0].child = c->nd[0].last = c->nd[0].next = c->nd[0].parent = -1;
+    c->nd[0].is_dir = 1;
     for (int i = 0; i < c->n; i++) {
         const struct n70_entry *e = c->ops->entry(c->src, i);
-        const char *p = e->path;
-        int parent = 0, depth = 0, matched = 1;
+        int parent = 0;
 
-        if (!memchr(e->path, 0, sizeof e->path) || (prev && strcmp(prev, p) >= 0))
-            return fail(c, "source not sorted: %.60s", p);
-        prev = p;
-        for (;;) {
-            size_t len = strcspn(p, "/");
-            int u16 = name_u16(p, len);
-            if (u16 < 0)
-                return fail(c, "bad name: %.60s", e->path);
-            if (!p[len]) {
-                if (!dry)
-                    init_node(c, 1 + i, parent, p, len, u16, e->is_dir, i);
-                break;
-            }
-            if (depth + 1 >= MAX_DEPTH)
-                return fail(c, "path too deep: %.60s", e->path);
-            if (matched && depth < sd && st_len[depth] == len && memcmp(st_name[depth], p, len) == 0) {
-                parent = st_node[depth];
-            } else {
-                char pre[sizeof e->path];
-                int ex;
-                matched = 0;
-                memcpy(pre, e->path, (size_t)(p - e->path) + len);
-                pre[(p - e->path) + (long)len] = 0;
-                ex = find_entry(c, pre);
-                if (ex >= 0) {
-                    if (!c->ops->entry(c->src, ex)->is_dir)
-                        return fail(c, "path conflict: %.60s", pre);
-                    parent = 1 + ex;
-                } else if (dry) {
-                    c->extra++;
-                    parent = 0;
-                } else {
-                    init_node(c, next, parent, p, len, u16, 1, -1);
-                    parent = next++;
-                }
-                st_node[depth] = parent;
-                st_name[depth] = p;
-                st_len[depth] = len;
-            }
-            depth++;
-            p += len + 1;
+        if (!memchr(e->path, 0, sizeof e->path) || (i && strcmp(c->ops->entry(c->src, i - 1)->path, e->path) >= 0))
+            return fail(c, "source not sorted: %.60s", e->path);
+        const char *slash = strrchr(e->path, '/'), *name = slash ? slash + 1 : e->path;
+        if (slash) {
+            char folder[sizeof e->path];
+            memcpy(folder, e->path, (size_t)(slash - e->path));
+            folder[slash - e->path] = 0;
+            int at = find_entry(c, folder);
+            if (at < 0 || at >= i || !c->ops->entry(c->src, at)->is_dir)
+                return fail(c, "no folder for: %.60s", e->path);
+            parent = 1 + at;
         }
-        sd = depth;
+        int u16 = name_u16(name, strlen(name));
+        if (u16 < 0)
+            return fail(c, "bad name: %.60s", e->path);
+        init_node(c, 1 + i, parent, name, strlen(name), u16, e->is_dir);
     }
     return 0;
 }
@@ -445,7 +403,7 @@ static int assign_shorts(struct ctx *c, int dir)
 
 static int settle_dirs(struct ctx *c)
 {
-    for (int k = 0; k < c->nn; k++) {
+    for (int k = 0; k <= c->n; k++) {
         struct node *d = &c->nd[k];
         if (!d->is_dir)
             continue;
@@ -481,7 +439,7 @@ static int emit_dir(struct ctx *c, int dir)
     }
     for (int k = d->child; k >= 0; k = c->nd[k].next) {
         struct node *n = &c->nd[k];
-        uint32_t size = n->is_dir ? 0 : c->ops->entry(c->src, n->ent)->size;
+        uint32_t size = n->is_dir ? 0 : c->ops->entry(c->src, k - 1)->size;
         if (n->lfn) {
             uint16_t u[260];
             int len = to_u16(n->name, n->nlen, u);
@@ -491,17 +449,17 @@ static int emit_dir(struct ctx *c, int dir)
             for (int q = cnt; q >= 1; q--) {
                 memset(e, 0, 32);
                 e[0] = (uint8_t)(q | (q == cnt ? 0x40 : 0));
-                e[11] = 0x0f;
+                e[11] = 0x0F;
                 e[13] = sum;
                 for (int j = 0; j < 13; j++) {
                     int idx = (q - 1) * 13 + j;
-                    put16(e + pos[j], idx < len ? u[idx] : idx == len ? 0x0000u : 0xffffu);
+                    put16(e + pos[j], idx < len ? u[idx] : idx == len ? 0x0000u : 0xFFFFu);
                 }
                 dw_put(&w, e);
             }
         }
         emit_short(e, n->sn, n->is_dir, n->cluster, size);
-        if (n->ent >= 0 && c->ops->entry(c->src, n->ent)->read_only)
+        if (c->ops->entry(c->src, k - 1)->read_only)
             e[11] |= 1;
         dw_put(&w, e);
     }
@@ -515,7 +473,7 @@ static int layout(struct ctx *c)
 
     if (c->nd[0].slots + 1 > ROOT_SLOTS)
         return fail(c, "root directory full");
-    for (int k = 1; k < c->nn; k++) {
+    for (int k = 1; k <= c->n; k++) {
         struct node *n = &c->nd[k];
         if (!n->is_dir)
             continue;
@@ -536,29 +494,27 @@ static int layout(struct ctx *c)
         next += n->nclus;
         total += n->nclus;
         c->rep->files++;
-        c->rep->bytes += size;
     }
     const uint32_t capacity = (N70CARD_SECTORS - N70_DATA_LBA) / N70_CLUSTER_SECTORS;
     if (total > capacity)
         return fail(c, "does not fit (%llu KiB over)",
                     (unsigned long long)(total - capacity) * (CL_BYTES / 1024u));
-    c->rep->clusters = (uint32_t)total;
     return 0;
 }
 
 static void fill_fat(struct ctx *c)
 {
-    put16(c->fat, 0xfff0);
-    put16(c->fat + 2, 0xffff);
-    for (int k = 1; k < c->nn; k++) {
+    put16(c->fat, 0xFFF0);
+    put16(c->fat + 2, 0xFFFF);
+    for (int k = 1; k <= c->n; k++) {
         const struct node *n = &c->nd[k];
         for (uint32_t q = 0; q < n->nclus; q++)
-            put16(c->fat + (n->cluster + q) * 2, q + 1 == n->nclus ? 0xffffu : n->cluster + q + 1);
+            put16(c->fat + (n->cluster + q) * 2, q + 1 == n->nclus ? 0xFFFFu : n->cluster + q + 1);
     }
 }
 
 int n70_fat_folder(const struct n70_src_ops *ops, void *src, const struct n70_sink *sink,
-                   int (*map_file)(void *, int, uint64_t), struct n70_report *rep)
+                   int (*map_file)(void *, int, uint64_t), uint32_t volume_id, struct n70_report *rep)
 {
     struct ctx c;
     uint8_t *block;
@@ -572,29 +528,27 @@ int n70_fat_folder(const struct n70_src_ops *ops, void *src, const struct n70_si
     c.sink = sink;
     c.rep = rep;
     c.n = ops->count(src);
-    if (link_all(&c, 1))
-        return -1;
-    c.nn = 1 + c.n + c.extra;
-    block = calloc(1, (size_t)c.nn * sizeof(struct node) + FAT_BYTES);
+    block = calloc(1, (size_t)(1 + c.n) * sizeof(struct node) + FAT_BYTES);
     if (!block)
         return fail(&c, "out of memory");
     c.nd = (struct node *)block;
-    c.fat = block + (size_t)c.nn * sizeof(struct node);
-    if (link_all(&c, 0) || settle_dirs(&c) || layout(&c))
+    c.fat = block + (size_t)(1 + c.n) * sizeof(struct node);
+    if (link_all(&c) || settle_dirs(&c) || layout(&c))
         goto out;
     fill_fat(&c);
     memset(boot, 0, sizeof boot);
     memcpy(boot, g_boot_head, sizeof g_boot_head);
     boot[13] = N70_CLUSTER_SECTORS;
     put32(boot + 32, N70CARD_SECTORS);
+    put32(boot + 39, volume_id);
     memcpy(boot + 43, VOL_LABEL, 11);
     boot[510] = 0x55;
-    boot[511] = 0xaa;
+    boot[511] = 0xAA;
     if (sink->write(sink->ctx, 0, boot, sizeof boot)) {
         fail(&c, "sink write failed");
         goto out;
     }
-    for (int k = 0; k < c.nn; k++)
+    for (int k = 0; k <= c.n; k++)
         if (c.nd[k].is_dir && emit_dir(&c, k))
             goto out;
     for (int i = 0; i < c.n; i++) {
@@ -602,7 +556,8 @@ int n70_fat_folder(const struct n70_src_ops *ops, void *src, const struct n70_si
         if (!n->is_dir && n->nclus && map_file(src, i, DATA_OFF + (uint64_t)(n->cluster - 2u) * CL_BYTES))
             goto out;
     }
-    if (sink->write(sink->ctx, FAT_OFF, c.fat, FAT_BYTES) || sink->write(sink->ctx, FAT_OFF + FAT_BYTES, c.fat, FAT_BYTES)) {
+    if (sink->write(sink->ctx, FAT_OFF, c.fat, FAT_BYTES) ||
+        sink->write(sink->ctx, FAT_OFF + FAT_BYTES, c.fat, FAT_BYTES)) {
         fail(&c, "sink write failed");
         goto out;
     }

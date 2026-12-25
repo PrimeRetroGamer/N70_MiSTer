@@ -4,7 +4,7 @@
 
 #define LOG ((volatile struct n70log *)MON_VA_OF(PL_LOG_BASE))
 #define LOG_DATA (PL_LOG_SIZE - sizeof(struct n70log))
-#define GT (MON_PERIPH_VA + (PL_GTIMER_PA & 0xFFFFFu))
+#define GT PERIPH(PL_GTIMER_PA)
 
 uint64_t gtime(void)
 {
@@ -69,7 +69,7 @@ static int put_num(char *b, int cap, int n, uint32_t v, unsigned base, int width
     return n;
 }
 
-int vfmt(char *b, int cap, const char *f, va_list ap)
+static int vfmt(char *b, int cap, const char *f, va_list ap)
 {
     int n = 0;
 
@@ -83,8 +83,10 @@ int vfmt(char *b, int cap, const char *f, va_list ap)
             continue;
         }
         f++;
-        if (*f == '0')
-            pad = '0', f++;
+        if (*f == '0') {
+            pad = '0';
+            f++;
+        }
         while (*f >= '0' && *f <= '9')
             width = width * 10 + (*f++ - '0');
         if (*f == 'l')
@@ -121,7 +123,7 @@ int vfmt(char *b, int cap, const char *f, va_list ap)
     return n;
 }
 
-void logf(const char *fmt, ...)
+void mlog(const char *fmt, ...)
 {
     char b[256];
     va_list ap;
@@ -130,9 +132,9 @@ void logf(const char *fmt, ...)
 
     // "[sssss.uuuuuu] ", with more digits for the seconds after a day
     b[0] = '[';
-    n = put_num(b, (int)sizeof b, 1, (uint32_t)(t / 200000000u), 10, 5, '0', 0);
+    n = put_num(b, (int)sizeof b, 1, (uint32_t)(t / PL_GTIMER_HZ), 10, 5, '0', 0);
     b[n++] = '.';
-    n = put_num(b, (int)sizeof b, n, (uint32_t)(t % 200000000u) / 200u, 10, 6, '0', 0);
+    n = put_num(b, (int)sizeof b, n, (uint32_t)(t % PL_GTIMER_HZ) / GT_PER_US, 10, 6, '0', 0);
     b[n++] = ']';
     b[n++] = ' ';
     va_start(ap, fmt);

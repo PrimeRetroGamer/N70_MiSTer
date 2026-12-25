@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// IP packets between the monitor's modem (mon/packet.c) and n70net.
 #ifndef N70_NET_H
 #define N70_NET_H
 

@@ -11,7 +11,6 @@ module osd
 	input         clk_video,
 	input  [23:0] din,
 	input         de_in,
-	input         widen_pixels,
 	input         vs_in,
 	input         hs_in,
 	output [23:0] dout,
@@ -23,7 +22,6 @@ module osd
 );
 
 parameter  OSD_COLOR    =  3'b001;
-parameter [21:0] OSD_MIN_PIXEL_CLOCKS = 22'd1;
 
 localparam OSD_WIDTH    = 12'd256;
 localparam OSD_HEIGHT   = 12'd64;
@@ -118,8 +116,6 @@ always @(posedge clk_video) begin
 
 	if(deD && ~de_in) begin
 		pixsz  <= (((cnt+1'b1) >> (9-rot[0])) > 1) ? (((cnt+1'b1) >> (9-rot[0])) - 1'd1) : 22'd0;
-		if (widen_pixels && ((cnt+1'b1) >> (9-rot[0])) < OSD_MIN_PIXEL_CLOCKS)
-			pixsz <= OSD_MIN_PIXEL_CLOCKS - 1'b1;
 		pixcnt <= 0;
 	end
 end

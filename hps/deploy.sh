@@ -13,10 +13,11 @@ dir=${N70_DIR:-/media/fat/games/N70}
 PATH=/c/devkitPro/devkitARM/bin:$PATH bash "$here/mon/build.sh"
 if command -v arm-linux-gnueabihf-gcc >/dev/null; then
     bash "$here/ctl/build.sh"
-    bash "$here/ctl/build_aud.sh"
-    bash "$here/ctl/build_net.sh"
+    bash "$here/dec/build.sh"
+    bash "$here/net/build.sh"
 else
-    wsl -d "${N70_WSL:-Ubuntu-24.04}" -- bash -c "cd \"\$(wslpath '$(cygpath -m "$here")')\" && bash ctl/build.sh && bash ctl/build_aud.sh && bash ctl/build_net.sh"
+    wsl -d "${N70_WSL:-Ubuntu-24.04}" -- bash -c \
+        "cd \"\$(wslpath '$(cygpath -m "$here")')\" && bash ctl/build.sh && bash dec/build.sh && bash net/build.sh"
 fi
 ssh "$host" "mkdir -p $dir/bin"
 # Upload the whole set before replacing anything. Install helpers before the launcher.

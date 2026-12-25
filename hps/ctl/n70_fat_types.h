@@ -22,5 +22,4 @@ struct n70_src_ops {
     const struct n70_entry *(*entry)(void *src, int idx);
 };
 
-
 #endif

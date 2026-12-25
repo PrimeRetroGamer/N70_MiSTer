@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Build n70midid, the accelerated Java audio helper: NeoBAE (patched, no sound-device backend) with the N70
-# player, plus the audio-only FFmpeg from build_ffmpeg.sh and OpenCORE AMR (hps/ctl/build_amr.sh).
+# player, plus the audio-only FFmpeg from build_ffmpeg.sh and OpenCORE AMR (hps/dec/build_amr.sh).
 # usage: build.sh NEOBAE_SRC NEOBAE_BUILD FFMPEG_SRC FFMPEG_BUILD AMR_BUILD
 set -eu
 source_tree=$1
@@ -10,16 +10,10 @@ media_source=$3
 media_build=$4
 amr=$5
 patch_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-apply_source_patch() {
-    patch_file=$1
-    shift
-    # The patch files may have Windows line endings in the project checkout.
-    sed 's/\r$//' "$patch_file" | git -C "$source_tree" apply --ignore-space-change "$@" -
-}
 for patch_file in "$patch_dir/neobae-shared-dls.patch" "$patch_dir/neobae-song-close.patch" \
     "$patch_dir/neobae-mobile-mix.patch" "$patch_dir/neobae-envelope-render.patch"; do
-    if ! apply_source_patch "$patch_file" --reverse --check 2>/dev/null; then
-        apply_source_patch "$patch_file"
+    if ! git -C "$source_tree" apply --ignore-space-change --reverse --check "$patch_file" 2>/dev/null; then
+        git -C "$source_tree" apply --ignore-space-change "$patch_file"
     fi
 done
 cmake -S "$source_tree" -B "$build_tree" -DCMAKE_BUILD_TYPE=Release \
@@ -50,7 +44,7 @@ arm-linux-gnueabihf-gcc -Wall -Wextra -Werror -O2 -static \
     -DX_PLATFORM=X_ANSI -DTRUE=1 -DFALSE=0 \
     -I"$headers/Common" -I"$headers/Platform" -I"$project/hps/common" -I"$player_sources" \
     -I"$media_build" -I"$media_source" \
-    "$project/hps/ctl/n70midid.c" "$project/hps/ctl/n70_wav.c" "$project/hps/ctl/n70_media_pcm.c" \
+    "$player_sources/n70midid.c" "$player_sources/n70_wav.c" "$player_sources/n70_media_pcm.c" \
     "$player_sources/rofs_dls.c" "$player_sources/n70_midi_player.c" \
     "$player_sources/n70_midi_mix.c" "$player_sources/n70_midi_metric.c" "$build_tree/libneobae.a" \
     "$media_build/libavformat/libavformat.a" "$media_build/libavcodec/libavcodec.a" \

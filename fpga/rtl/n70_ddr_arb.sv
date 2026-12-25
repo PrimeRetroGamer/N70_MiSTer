@@ -69,6 +69,10 @@ always @(posedge clk) begin
 			own <= A;
 		else if (b_rd | b_we)
 			own <= B;
+	end else if (!rdwait && !writing && !DDRAM_RD && !DDRAM_WE) begin
+		// the owner withdrew its request before it was taken (n70_nand's dirty-map write, cut short by a device
+		// reset): without this the port would wait for it forever
+		own <= NONE;
 	end else begin
 		if (!rdwait && !DDRAM_BUSY) begin
 			if (DDRAM_RD && !writing) begin

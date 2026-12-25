@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Build every binary, assemble releases/ in the SD card's layout and pack it into
-# local/release/N70_MiSTer_<date>.zip:
-#   releases/_Console/N70_<date>.rbf   releases/MiSTer_n70   releases/games/N70/{bin/, firmware/, memcard/}
+# releases/N70_MiSTer_<date>.zip:
+#   releases/_Phone/N70_<date>.rbf   releases/MiSTer_n70   releases/games/N70/{bin/, firmware/, memcard/}
 # Windows: run from Git Bash; the monitor is built with devkitARM, the Linux programs in WSL (Ubuntu-24.04).
 # Needs:
 #   fpga/output_files/N70.rbf          the core, built with Quartus first
@@ -18,21 +18,49 @@ rel=$root/releases
 date=${N70_DATE:-$(date +%Y%m%d)}
 rbf=$root/fpga/output_files/N70.rbf
 die() { echo "release.sh: $*" >&2; exit 1; }
+
+if [ "${1:-}" = linux ]; then       # the Linux half: the controller, the helpers and MiSTer_n70, into hps/build
+    out=${N70_LINUX_OUT:-$here/build}
+    deps=$out/deps    # sources fetched at pinned versions, and what is built from them
+    N70_OUT=$out bash "$here/ctl/build.sh"
+    N70_OUT=$out bash "$here/dec/build.sh"         # also minimp3, FAAD2, OpenCORE AMR and the FFmpeg source
+    N70_OUT=$out bash "$here/net/build.sh"
+
+    # n70midid: NeoBAE, and an audio-only FFmpeg of its own
+    if [ ! -d "$deps/NeoBAE" ]; then
+        git clone -q https://github.com/zefie/miniBAE.git "$deps/NeoBAE"
+        git -C "$deps/NeoBAE" -c advice.detachedHead=false checkout -q 5ab1df2def1a7df0008b90d918d27187cac6aefc
+        git -C "$deps/NeoBAE" submodule update -q --init --recursive
+    fi
+    sh "$here/midi/build_ffmpeg.sh" "$deps/ffmpeg-7.1.5" "$deps/ffmpeg-audio" "$deps/amr-arm"
+    sh "$here/midi/build.sh" "$deps/NeoBAE" "$deps/neobae-arm" "$deps/ffmpeg-7.1.5" "$deps/ffmpeg-audio" "$deps/amr-arm"
+
+    mkdir -p "$here/build"
+    N70_MAIN_WORK=$out/main bash "$here/main/build.sh"
+    if [ "$out" != "$here/build" ]; then
+        for f in n70ctl n70aud n70vid n70net; do cp "$out/$f" "$here/build/"; done
+    fi
+    cp "$deps/neobae-arm/n70midid" "$here/build/"
+    exit
+fi
 [ -f "$rbf" ] || die "no $rbf: build the core first"
+for f in $(git -C "$root" ls-files fpga); do
+    if [ "$root/$f" -nt "$rbf" ]; then die "$f is newer than the core: build it again"; fi
+done
 
 PATH=/c/devkitPro/devkitARM/bin:$PATH bash "$here/mon/build.sh"
 if command -v arm-linux-gnueabihf-gcc >/dev/null; then
-    bash "$here/release_linux.sh"
+    bash "$here/release.sh" linux
 else
     # the N70_* values are WSL paths: Git Bash must not turn them into Windows paths on the way
     MSYS2_ENV_CONV_EXCL='*' MSYS2_ARG_CONV_EXCL='*' WSLENV=N70_LINUX_OUT:N70_MAIN_TC:N70_MAIN_GIT \
         wsl -d "${N70_WSL:-Ubuntu-24.04}" -- \
-        bash -c "cd \"\$(wslpath '$(cygpath -m "$here")')\" && bash release_linux.sh"
+        bash -c "cd \"\$(wslpath '$(cygpath -m "$here")')\" && bash release.sh linux"
 fi
 
-rm -rf "$rel"
-mkdir -p "$rel/_Console" "$rel/games/N70/bin" "$rel/games/N70/firmware" "$rel/games/N70/memcard"
-cp "$rbf" "$rel/_Console/N70_$date.rbf"
+rm -rf "$rel"/_* "$rel"/MiSTer_* "$rel/games"    # the archives of earlier releases stay
+mkdir -p "$rel/_Phone" "$rel/games/N70/bin" "$rel/games/N70/firmware" "$rel/games/N70/memcard"
+cp "$rbf" "$rel/_Phone/N70_$date.rbf"
 cp "$here/build/MiSTer_n70" "$rel/"
 for f in n70mon.bin n70ctl n70aud n70vid n70midid n70net; do cp "$here/build/$f" "$rel/games/N70/bin/"; done
 for f in n70fw.py fpsx.py xzip.py mkpatch.py; do cp "$root/tools/$f" "$rel/games/N70/bin/"; done
@@ -42,10 +70,9 @@ for f in n70fw.py fpsx.py xzip.py mkpatch.py; do cp "$root/tools/$f" "$rel/games
 mkdir -p "$rel/games/N70/licenses"
 cp "$root/LICENSE" "$root/NOTICE.md" "$rel/games/N70/licenses/"
 cp -r "$root/LICENSES" "$rel/games/N70/licenses/"
-(cd "$rel" && find . -type f ! -name .keep | sort | xargs md5sum)
+(cd "$rel" && find _* MiSTer_* games -type f ! -name .keep | sort | xargs md5sum)
 # the release archive: unpacked onto the SD card as it is
-mkdir -p "$root/local/release"
-zip=$root/local/release/N70_MiSTer_$date.zip
+zip=$rel/N70_MiSTer_$date.zip
 py=$(command -v python || command -v python3) || die "python is needed to pack $zip"
-(cd "$rel" && "$py" -m zipfile -c "$zip" _Console MiSTer_n70 games)
+(cd "$rel" && "$py" -m zipfile -c "$zip" _Phone MiSTer_n70 games)
 ls -l "$zip"

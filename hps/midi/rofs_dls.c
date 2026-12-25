@@ -1,13 +1,13 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "rofs_dls.h"
-
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Takes the phone's own instrument bank out of its firmware image.
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <stdlib.h>
-#include <string.h>
+#include "rofs_dls.h"
 
 enum { ROFS_CORE = 0x6F0000, ROFS_EXT = 0x1AE0000, ENTRY_HEADER = 30 };
 struct bytes {
@@ -85,7 +85,7 @@ static struct bytes bank_bytes(struct bytes image)
     return find_entry(core, entries, "ensb.dat", 0);
 }
 
-unsigned char *n70_decode_dls(const void *ape, size_t ape_size, size_t *dls_size)
+static unsigned char *decode_dls(const void *ape, size_t ape_size, size_t *dls_size)
 {
     struct bytes bank = bank_bytes((struct bytes){ ape, ape_size });
     *dls_size = 0;
@@ -134,7 +134,7 @@ unsigned char *n70_read_firmware_bank(const char *filename, size_t *length)
     close(fd);
     if (image == MAP_FAILED)
         return NULL;
-    unsigned char *bank = n70_decode_dls(image, size, length);
+    unsigned char *bank = decode_dls(image, size, length);
     munmap(image, size);
     return bank;
 }

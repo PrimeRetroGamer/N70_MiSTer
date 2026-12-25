@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // CP15 emulation: the ARM926EJ-S registers the guest reads and writes.
+#include "mon.h"
+#include "armcond.h"
 #include "cp15.h"
 
 #define CTRL_STORED 0xC000730Fu
 #define CTRL_M      0x0001u
-#define CTRL_A      0x0002u
 #define CTRL_SR     0x0300u     // S and R: the access permissions the shadow tables were made with
 #define CTRL_V      0x2000u
 #define TEST_CLEAN  0x40000000u
 
-void cp15_reset(struct cp15_state *s, uint32_t mon_domain)
+void cp15_reset(struct cp15_state *s)
 {
     uint32_t i;
 
@@ -23,31 +24,6 @@ void cp15_reset(struct cp15_state *s, uint32_t mon_domain)
     s->ctxid = 0;
     for (i = 0; i < 8; i++)
         s->c15[i] = 0;
-    s->mon_domain = mon_domain;
-}
-
-static int cond_pass(uint32_t cond, uint32_t flags)
-{
-    uint32_t n = flags >> 31 & 1u, z = flags >> 30 & 1u, c = flags >> 29 & 1u, v = flags >> 28 & 1u;
-
-    switch (cond) {
-    case 0: return z;
-    case 1: return !z;
-    case 2: return c;
-    case 3: return !c;
-    case 4: return n;
-    case 5: return !n;
-    case 6: return v;
-    case 7: return !v;
-    case 8: return c && !z;
-    case 9: return !c || z;
-    case 10: return n == v;
-    case 11: return n != v;
-    case 12: return !z && n == v;
-    case 13: return z || n != v;
-    case 14: return 1;
-    default: return 0;
-    }
 }
 
 static void act(struct cp15_result *r, uint32_t kind, uint32_t arg)
@@ -100,8 +76,6 @@ static void write_c1(struct cp15_state *s, struct cp15_result *r, uint32_t wval)
         act(r, CP15_ACT_SHADOW_RESET, 0);
     if (d & CTRL_V)
         act(r, CP15_ACT_VECTOR_BASE, nw & CTRL_V ? 0xFFFF0000u : 0);
-    if (d & CTRL_A)
-        act(r, CP15_ACT_ALIGN_MODE, nw >> 1 & 1u);
 }
 
 static void write_c7(struct cp15_result *r, uint32_t crm, uint32_t op2, uint32_t wval)
@@ -183,7 +157,7 @@ static void write_reg(struct cp15_state *s, struct cp15_result *r, uint32_t insn
         act(r, CP15_ACT_SHADOW_RESET, 0);
         break;
     case 3: {
-        uint32_t sh = s->mon_domain * 2u;
+        uint32_t sh = MON_DOMAIN * 2u;
 
         s->dacr = wval;
         act(r, CP15_ACT_SET_DACR, (wval & ~(3u << sh)) | (1u << sh));
@@ -234,7 +208,7 @@ struct cp15_result cp15_exec(struct cp15_state *s, uint32_t insn, uint32_t rd_va
     r.kind = CP15_RES_NONE;
     r.value = 0;
     r.nact = 0;
-    if (!cond_pass(insn >> 28, nzcv))
+    if (!arm_cond(insn >> 28, nzcv, 0))
         return r;
 
     top = insn >> 24 & 0xFu;

@@ -4,7 +4,8 @@
 
 Reads DIR/RM84_51003301.C0 and DIR/RM84_51003301.V04 or .V05, checks them, runs fpsx.py, xzip.py and mkpatch.py
 (next to this script) in DIR/.n70fw, checks the results, sets keypad tones off in the factory General
-profile and moves ape.bin, core.rom and n70patch.bin into DIR. n70ctl runs it on the MiSTer the first time the core is loaded; on a PC it does the same.
+profile and moves ape.bin, core.rom and n70patch.bin into DIR. n70ctl runs it on the MiSTer the first time the core is
+loaded; on a PC it does the same.
 
 usage: n70fw.py DIR
 exit: 0 done, 2 package files missing, 3 package files are not the expected ones, 4 a step failed
@@ -40,7 +41,6 @@ GENERAL_KEYPAD = 0x10C
 SHARED_KEYVOLUME = 0x4A            # offset of the value's line in the shared data file
 KEYVOLUME = 'KeyVolume='.encode('utf-16le')
 
-
 def crc_ccitt(data):
     c = 0
     for x in data:
@@ -48,7 +48,6 @@ def crc_ccitt(data):
         for _ in range(8):
             c = (c << 1 ^ 0x1021 if c & 0x8000 else c << 1) & 0xFFFF
     return c
-
 
 def keypad_tones_off(ape, general, shared):
     with open(ape, 'r+b') as f:
@@ -67,7 +66,6 @@ def keypad_tones_off(ape, general, shared):
         f.seek(shared + SHARED_KEYVOLUME + len(KEYVOLUME))
         f.write('0'.encode('utf-16le'))
 
-
 def matches(path, size, sha):
     if os.path.getsize(path) != size:
         return False
@@ -77,12 +75,10 @@ def matches(path, size, sha):
             h.update(chunk)
     return h.hexdigest() == sha
 
-
 def step(*args):
     tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), args[0])
     print('>', args[0], *args[1:], flush=True)
     subprocess.run([sys.executable, tool] + list(args[1:]), check=True, stdout=subprocess.DEVNULL)
-
 
 def main():
     if len(sys.argv) != 2:
@@ -123,7 +119,6 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
     print('ape.bin, core.rom and n70patch.bin ready in', d)
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

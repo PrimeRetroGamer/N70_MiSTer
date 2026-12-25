@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef N70_MIDI_MIX_H
 #define N70_MIDI_MIX_H
 

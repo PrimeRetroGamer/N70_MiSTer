@@ -3,7 +3,7 @@
 #ifndef N70_PLATFORM_H
 #define N70_PLATFORM_H
 
-// Linux runs with mem=511M: DDR 0x30000000-0x3FFFFFFF is ours.
+// Linux runs with mem=511M: DDR 0x30000000-0x3FFFFFFF is ours, and the memory card's buffer (PL_MMC_BASE).
 #define PL_WIN_PA           0x30000000u
 #define PL_WIN_SIZE         0x10000000u
 
@@ -22,14 +22,13 @@
 #define PL_L2POOL_BASE      0x38110000u     // shadow L2 tables, 1KB each
 #define PL_L2POOL_N         768u
 #define PL_STATUS_BASE      0x38200000u     // struct n70st, one page
-#define PL_STATUS_SIZE      0x00001000u
 #define PL_PATCH_BASE       0x38201000u
 #define PL_PATCH_SIZE       0x0000F000u
 #define PL_LOG_BASE         0x38210000u     // text log ring (struct n70log)
 #define PL_LOG_SIZE         0x001F0000u
 #define PL_TRACE_BASE       0x38400000u     // pc sample ring of the profiles, and the bulk dump of rdva
 #define PL_TRACE_SIZE       0x001F5000u
-// the modem's wallet secure storage (ISI resource 0x41, mon/ssi.c): struct n70wallet, kept in wallet.bin by
+// the modem's wallet secure storage (ISI resource 0x41, mon/wallet.c): struct n70wallet, kept in wallet.bin by
 // n70ctl. The phone keeps its DRM key there; without it every boot makes a new one and MIDlets installed in
 // an earlier boot can no longer read their security records
 #define PL_WALLET_BASE      0x385F5000u
@@ -61,12 +60,12 @@
 #define PL_PRESENT_BASE     0x38800000u
 #define PL_PRESENT_STRIDE   0x00040000u
 #define PL_PRESENT_SLOTS    3u
-// the guest descriptors each shadow entry was made from (mon/guest.c shadow_revalidate): a word per pool
+// the guest descriptors each shadow entry was made from (mon/shadow.c shadow_revalidate): a word per pool
 // table entry, a word per L1 index, then a halfword per KB of guest SDRAM (the pool table kept for the guest
 // coarse table there)
 #define PL_GDESC_BASE       0x38900000u
-// compressed audio (MP3, AAC, AMR-NB, AMR-WB) for the Linux decoder (ctl/n70aud.c). The phone sends the
-// decoder nodes of its DSP the file's bytes; the monitor (mon/dsp.c) passes them on as packets in the input
+// compressed audio (MP3, AAC, AMR-NB, AMR-WB) for the Linux decoder (dec/n70aud.c). The phone sends the
+// decoder nodes of its DSP the file's bytes; the monitor (mon/codec.c) passes them on as packets in the input
 // ring, n70aud decodes them and writes 16-bit PCM to the output ring, and the monitor plays that as it plays
 // PCM streams. Each ring is a header page and a power-of-two data area after it; positions are byte counts
 // that only grow (taken modulo the data size). An input packet is a word {length | flags << 16} and its bytes,
@@ -112,11 +111,18 @@ struct n70cout {        // at PL_COUT_BASE
 // audio out (rtl/n70_audio.sv): 16-bit PCM ring the monitor writes and the FPGA plays at 48 kHz
 #define PL_AUD_BASE         0x38E00000u
 #define PL_AUD_SIZE         0x00040000u
-// Independent 24 kHz mono Java MIDI input written by Linux.
+// Independent 24 kHz stereo input for Java sound, written by Linux (n70midid)
 #define PL_MIDI_PCM_BASE    0x38E40000u
 #define PL_MIDI_PCM_SIZE    0x00040000u
 #define PL_NET_BASE         0x38A00000u
 #define PL_NET_SIZE         0x00010000u
+#define PL_KEYBOARD_BASE    0x38A10000u     // struct n70_keyboard, one page, in the same uncached MB
+#define PL_MIDI_BUS_BASE    0x38F00000u     // Java's sounds (n70_midi_bus.h)
+#define PL_MIDI_BUS_SIZE    0x00100000u
+#if PL_NET_BASE + PL_NET_SIZE > PL_KEYBOARD_BASE || PL_KEYBOARD_BASE + 0x1000u > PL_CIN_BASE || \
+    PL_MIDI_PCM_BASE + PL_MIDI_PCM_SIZE > PL_MIDI_BUS_BASE
+#error "overlapping memory areas"
+#endif
 #define PL_FB_W             176u
 #define PL_FB_H             208u
 
@@ -130,10 +136,10 @@ struct n70cout {        // at PL_COUT_BASE
 #define PL_NC_HI            0x38600000u
 
 // What only core 1's CPU reads and writes goes through the L2 (outer write-back): guest NOR, SDRAM and the
-// monitor image, internal SRAM, the descriptor cache and DSP memory. Page tables (the walker reads DDR), the
-// status, log and save areas (n70ctl), the present buffer and NAND (the FPGA) stay outer non-cacheable.
-// The monitor invalidates these ranges in the L2 at start and cleans them out when it parks (start.S c1rst
-// too), so nothing of a previous run is ever written over what n70ctl loads next.
+// monitor image, internal SRAM, the descriptor cache and DSP memory. The status, log and save areas (n70ctl), the
+// present buffer and NAND (the FPGA) stay outer non-cacheable.
+// The monitor invalidates these ranges in the L2 at start and cleans them out when it parks, so
+// nothing of a previous run is ever written over what n70ctl loads next.
 #define PL_OWB0_LO          0x30000000u
 #define PL_OWB0_HI          0x38100000u
 #define PL_OWB1_LO          0x38600000u
@@ -142,12 +148,12 @@ struct n70cout {        // at PL_COUT_BASE
 #define PL_OWB2_HI          0x38A00000u
 #define PL_OWB3_LO          0x3D400000u
 #define PL_OWB3_HI          0x3E400000u
-// the monitor's data MB: the shadow L1 table, the shadow L2 pool and the stacks. Once map_window has dropped
-// any lines of it from the L2, the table walker reads it outer write-back too (TTBR RGN), so a TLB miss and
-// the monitor's checks of the shadow tables hit the L2 instead of DDR
+// the monitor's data MB: the shadow L1 table, the shadow L2 pool and the stacks. The table walker reads it outer
+// write-back too (start.S, TTBR RGN), so a TLB miss and the monitor's checks of the shadow tables hit the L2
+// instead of DDR
 #define PL_OWB4_LO          0x38100000u
 #define PL_OWB4_HI          0x38200000u
-#define PL_L2C_PA           0xFFFEF000u     // PL310: 0x730 sync, 0x770 invalidate PA, 0x7F0 clean+invalidate PA
+#define PL_L2C_PA           0xFFFEF000u     // PL310
 
 // Monitor virtual addresses: the 256MB window sits where the guest never maps anything.
 // The guest's page tables, from boot through a running game:
@@ -169,13 +175,12 @@ struct n70cout {        // at PL_COUT_BASE
 #define PL_FPGA_REGS_PA     0xC0100000u
 #define N70C_MAGIC          0x4E373043u     // "N70C"
 #define N70C_VERSION        0x04u
-#define N70C_SCRATCH        0x08u
 #define N70C_CTRL           0x0Cu           // write 1: reset the devices
 #define N70C_KEYS_HPS       0x10u           // keys from MiSTer's pads and keyboards (hps_io), bit row * 4 + col
 #define N70C_KEYS_SW        0x14u           // keys from n70ctl, ORed in
 #define N70C_KEYS           0x18u
-#define N70C_IRQ            0x1Cu           // bit 0: keypad level, bits 1–2: FPGA timer levels, bit 3: below
-#define N70C_IRQ_DSP_RUN    8u              // the guest's ARM_RSTCT1 bit 2 (DSP out of reset), with the IH1 page in the core
+#define N70C_IRQ            0x1Cu           // bit 0: keypad level, bits 1-2: FPGA timer levels, bit 3: below
+#define N70C_IRQ_DSP_RUN    8u  // the guest's ARM_RSTCT1 bit 2 (DSP out of reset), with the IH1 page in the core
 #define N70C_IRQ_DSP_RESETS_SHIFT 4u        // bits 11-4: ARM_RSTCT1 writes that held the DSP in reset (wraps)
 #define N70C_FB             0x20u           // 31-16: frames scanned
 #define N70C_FB_BASE        0x24u
@@ -201,13 +206,15 @@ struct n70cout {        // at PL_COUT_BASE
 #define N70C_MIDI_UNDER     0x50u           // underruns (read only)
 #define N70C_OPTS           0x40u           // OSD options (N70C_OPT_*); bits 0-2 and 4 are reserved
 #define N70C_OPT_JIT_OFF    0x008u          // "Java JIT: Off" for the next Java launch
-#define N70C_OPT_JAUDIO_ACCEL 0x020u        // "J2ME audio: Accelerated" (guest_java.inc: Java media players answered by the monitor)
+// "J2ME audio: Accelerated" (java_audio.c: Java media players answered by the monitor)
+#define N70C_OPT_JAUDIO_ACCEL 0x020u
 #define N70C_OPT_NO_SIM     0x040u          // "SIM Card: Removed" at the next phone boot
 #define N70C_OPT_JAVA_FINE  0x080u          // "J2ME timing: Fine"
 #define N70C_OPT_RESTART    0x100u          // "Restart phone" chosen (write the bit to clear it)
 #define N70C_OPT_REINSERT   0x200u          // "Reinsert memory card" chosen (write the bit to clear it)
 #define N70C_OPT_BATTERY_SHIFT 10u          // four-bit Battery selector
-#define N70C_OPT_CPU_SHIFT  14u             // three-bit CPU speed selector: 0 Original, 1-5 +25% to +200%, 6 unlimited
+#define N70C_OPT_CPU_SHIFT  14u             // three-bit CPU speed selector: 0 Limited, 1-3 +50% to +200%, 4 unlimited
+#define N70C_OPT_SHUTDOWN   0x20000u        // "Shutdown and exit" chosen (write the bit to clear it)
 
 // HPS (Cyclone V)
 // The core advertises the N70 and its pending controls in the FPGA manager's
@@ -217,8 +224,10 @@ struct n70cout {        // at PL_COUT_BASE
 #define PL_N70_GPI_MASK        0x8F000000u
 #define PL_N70_GPI_READY       0x0B000000u
 #define PL_N70_GPI_BOOT_HOLD   0x00400000u
-#define PL_N70_GPI_RESTART     0x00200000u
-#define PL_N70_GPI_REINSERT    0x00800000u
+#define PL_N70_GPI_MENU(s)     (((s) >> 21 & 1u) | ((s) >> 22 & 2u))   // the menu request to serve first:
+#define N70_MENU_RESTART       1u
+#define N70_MENU_REINSERT      2u
+#define N70_MENU_SHUTDOWN      3u
 #define PL_RSTMGR_MPUMODRST     0xFFD05010u
 #define PL_MPUMODRST_CPU1       0x2u
 #define PL_SYSMGR_CPU1STARTADDR 0xFFD080C4u
@@ -227,16 +236,9 @@ struct n70cout {        // at PL_COUT_BASE
 #define PL_SCU_PWRST            0xFFFEC008u
 #define PL_SCU_PWRST_CPU1       0x00000300u
 #define PL_GTIMER_PA            0xFFFEC200u     // A9 global timer (PERIPHCLK)
+#define PL_GTIMER_HZ            200000000u      // its count per second
+#define PL_PTIMER_BASE          0xFFFEC600u     // A9 private timer, on the same clock
 #define PL_GICD_BASE            0xFFFED000u
 #define PL_GICC_BASE            0xFFFEC100u
-
-// cpu1 GIC reset entry (start.S c1rst); flag and done sit at the status page tail
-#define PL_C1RST_MARK_PA    0x38000004
-#define PL_C1RST_MARK       0x30324252
-#define PL_C1RST_FLAG       0x38200FF8
-#define PL_C1RST_DONE       0x38200FFC
-#define PL_C1RST_ARM        0x4D524131
-#define PL_C1RST_DONE_V     0x454E4F44
-#define PL_TT_MARK          0x3037384E
 
 #endif

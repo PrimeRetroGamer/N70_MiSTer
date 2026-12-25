@@ -17,8 +17,10 @@ static int32_t dls_log10_q16(int32_t value)
     }
     int32_t x = v >> 7;
     int32_t index = (x - 512) / 9;
-    if (index < 0) index = 0;
-    if (index > 511) index = 511;
+    if (index < 0)
+        index = 0;
+    if (index > 511)
+        index = 511;
     int32_t fraction = x - 9 * index - 512;
     return bias + LOG10_TABLE[index] + ((LOG10_TABLE[index + 1] - LOG10_TABLE[index]) * fraction) / 9;
 }
@@ -34,11 +36,18 @@ static int32_t exponent_table_scale(int32_t value, int32_t scale)
 
 static int32_t dls_exp10_q16(int32_t x)
 {
-    if (x < -315652) return 1;
+    if (x < -315652)
+        return 1;
     int32_t value = x;
     uint32_t scale = 0x1000000u;
-    while (value >= 0x10000) { value -= 0x10000; scale *= 10u; }
-    while (value < 0 && scale != 0) { value += 0x10000; scale /= 10u; }
+    while (value >= 0x10000) {
+        value -= 0x10000;
+        scale *= 10u;
+    }
+    while (value < 0 && scale != 0) {
+        value += 0x10000;
+        scale /= 10u;
+    }
     int32_t index = value >> 7;
     int32_t rem = (int32_t)((uint32_t)value & 0x7F);
     int32_t table_value = EXP10_INTERP_TABLE[index]
@@ -100,7 +109,6 @@ static void dynamics(int32_t *buffer, unsigned count, int32_t *current_gain,
             gain += 4 * step;
     }
 }
-
 
 int32_t n70_midi_headroom(unsigned voice_metric)
 {

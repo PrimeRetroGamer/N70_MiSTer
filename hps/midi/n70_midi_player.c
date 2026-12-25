@@ -1,7 +1,7 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "n70_midi_player.h"
-
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One MIDI file in NeoBAE: load, start, stop and loops as Java's Player has them.
 #include <string.h>
+#include "n70_midi_player.h"
 
 static uint32_t be32(const unsigned char *p)
 {

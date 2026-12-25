@@ -3,7 +3,9 @@
 #define N70_NAND_STORE_H
 #include <stdint.h>
 
-// Recover before loading. Returns 1 for an existing image, 0 if absent, -1 on error.
+// nand_recover's results; below 0: the card can't be read or written
+enum { NAND_NONE, NAND_READY, NAND_OLDER /* a damaged log set aside */, NAND_LOST /* the image set aside too */ };
+// Before loading: finishes an interrupted save, and gives up what is damaged.
 int nand_recover(const char *path);
 // NULL dirty means an explicit whole-image export. prepare cleans the live guest cache.
 // On error, pending marks are restored. Caller must keep the source available during capture.

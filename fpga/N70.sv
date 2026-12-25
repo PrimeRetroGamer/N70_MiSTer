@@ -18,7 +18,8 @@ assign ADC_BUS  = 'Z;
 assign USER_OUT = '1;
 assign {UART_RTS, UART_TXD, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
-assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
+assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH,
+	SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
 
 assign VGA_F1 = 0;
 assign VGA_SCALER  = 0;
@@ -42,24 +43,24 @@ localparam CONF_STR = {
 	"O[2:1],Aspect ratio,Original,Full screen,[ARC1],[ARC2];",
 	"O[12:11],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 	"-;",
-	"O[17],J2ME JIT,Off,On;",
-	"O[18],J2ME timing,Fine,Original;",
-	"O[19],J2ME audio,Accelerated,Symbian;",
+	"O[13],J2ME JIT,On,Off;",               // not bits 17-19 or 28-30: saved settings may hold other choices there
+	"O[14],J2ME timing,Original,Fine;",
+	"O[20],J2ME audio,Symbian,Accelerated;",
 	"O[23],SIM card,Inserted,Removed;",
-	"O[30:28],CPU speed,Original,+25%,+50%,+100%,+150%,+200%,Unlimited;",
+	"O[5:3],CPU speed,Limited,+50%,+100%,+200%,Unlimited;",
 	"O[27:24],Battery,7 bars,6 bars,5 bars,4 bars,3 bars,2 bars,1 bar,0 bars,Simulate,Charging;",
+	"O[6],Use keyboard as,Keyboard,Gamepad;",      // for Main (hps/main/support/n70)
 	"-;",
 	"R[22],Reinsert memory card;",
 	"R[15],Restart phone;",
+	"R[16],Shutdown and exit;",
 	"-;",
-	"J,OK,LSoft,RSoft,Clear,Send,End,Menu,Edit,*,#,1,2,3,4,5,6,7,8,9,0;",
+	"J,OK,Left soft,Right soft,Clear,Call,End,Menu,Edit,*,#,1,2,3,4,5,6,7,8,9,0;",
 	"jn,A,X,B,Y,L,Select,Start,R;",
 	"jp,A,X,B,Y,L,Select,Start,R;",
 	"V,v",`BUILD_DATE
 };
 
-wire        forced_scandoubler;
-wire  [1:0] buttons;
 wire [127:0] status;
 wire [21:0] gamma_bus;
 wire [31:0] joystick_0;
@@ -71,8 +72,8 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
 	.HPS_BUS(HPS_BUS),
 	.EXT_BUS(),
 	.gamma_bus(gamma_bus),
-	.forced_scandoubler(forced_scandoubler),
-	.buttons(buttons),
+	.forced_scandoubler(),
+	.buttons(),
 	.status(status),
 	.status_menumask(16'd0),
 	.joystick_0(joystick_0),
@@ -83,7 +84,6 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
 
 wire clk_sys;   // 50 MHz: everything
 wire pll_locked;
-wire [63:0] reconfig_from_pll;
 
 pll pll
 (
@@ -93,7 +93,7 @@ pll pll
 	.outclk_1(clk_sys),
 	.locked(pll_locked),
 	.reconfig_to_pll(64'd0),
-	.reconfig_from_pll(reconfig_from_pll)
+	.reconfig_from_pll()
 );
 
 // pll_locked comes from the PLL, not from clk_sys: four flip-flops bring it into this domain. They are also the AXI
@@ -101,8 +101,14 @@ pll pll
 reg [3:0] lock_s = 4'b0000;
 always @(posedge clk_sys) lock_s <= {lock_s[2:0], pll_locked};
 
+// sys's RESET comes from Main (another clock): two flip-flops, so the blocks that read it combinationally (the
+// bridge's handshakes) all see its release on the same clock
+reg [1:0] reset_s = 2'b11;
+always @(posedge clk_sys) reset_s <= {reset_s[0], RESET};
+wire core_rst = reset_s[1];
+
 // the guest runs on the HPS: the OSD's Reset does not reset this core's devices (the monitor does, at boot)
-wire reset = RESET | ~lock_s[3];
+wire reset = core_rst | ~lock_s[3];
 
 // the OSD state is set by the HPS side: two flip-flops before the bridge reads it
 reg [1:0] osd_s = 2'b00;
@@ -115,6 +121,7 @@ n70_input input_map
 (
 	.clk(clk_sys),
 	.reset(reset),
+	.release_kb(osd_s[1]),      // while the OSD is open Main sends no key's release
 	.joy(joystick_0),
 	.ps2_key(ps2_key),
 	.keys(keys_hps)
@@ -132,7 +139,7 @@ assign HYB_AXI_ARREADY = arready & HYB_AXI_RSTN;
 
 wire [15:0] fb_frames;
 wire [31:0] fb_base;
-wire        dev_irq, timer_wake, restart_req, reinsert_req;
+wire        dev_irq, timer_wake, restart_req, reinsert_req, shutdown_req;
 wire        nd_busy, nd_dout_ready, nd_rd, nd_we;
 wire  [7:0] nd_burstcnt, nd_be;
 wire [28:0] nd_addr;
@@ -146,12 +153,17 @@ wire [15:0] midi_prime;
 wire [17:0] midi_wr, midi_rd;
 wire [31:0] midi_under;
 wire  [2:0] backlight;
+wire        copy_start, copy_busy, copy_expand;
+wire [28:0] copy_src, copy_dst;
+wire [15:0] copy_length;
+wire [31:0] fb_reading_base;
+wire        fb_managed, fb_ready, boot_hold;
 
 n70_bridge bridge
 (
 	.clk(clk_sys),
 	.reset(~HYB_AXI_RSTN),
-	.core_reset(RESET),
+	.core_reset(core_rst),
 
 	.awaddr(HYB_AXI_AWADDR),
 	.awvalid(HYB_AXI_AWVALID & HYB_AXI_RSTN),
@@ -173,19 +185,21 @@ n70_bridge bridge
 	.rready(HYB_AXI_RREADY),
 
 	.keys_hps(keys_hps),
-	// Bits 3, 5 and 7 set the default JIT off, accelerated audio and fine clock.
+	// Bits 3, 5 and 7: JIT off, accelerated audio and fine clock.
 	// Bit 6 removes the SIM at boot. See N70C_OPT_* in n70_platform.h.
-	.opts({~status[18], status[23], ~status[19], 1'b0, ~status[17], 3'b000}),
+	.opts({status[14], status[23], status[20], 1'b0, status[13], 3'b000}),
 	.battery_mode(status[27:24]),
-	.cpu_speed(status[30:28]),
+	.cpu_speed(status[5:3]),
 	.battery_menu_open(osd_s[1]),
 	.restart(status[15]),
 	.reinsert(status[22]),
+	.shutdown(status[16]),
 	.dev_reset(dev_rst),
 	.irq(dev_irq),
 	.timer_wake(timer_wake),
 	.restart_req(restart_req),
 	.reinsert_req(reinsert_req),
+	.shutdown_req(shutdown_req),
 
 	.nd_busy(nd_busy),
 	.nd_burstcnt(nd_burstcnt),
@@ -212,35 +226,30 @@ n70_bridge bridge
 	.midi_rd(midi_rd),
 	.midi_under(midi_under),
 
-    .copy_start(copy_start),
-    .copy_src(copy_src),
-    .copy_dst(copy_dst),
-    .copy_length(copy_length),
-    .copy_expand(copy_expand),
-    .copy_busy(copy_busy),
-    .fb_reading_base(fb_reading_base),
+	.copy_start(copy_start),
+	.copy_src(copy_src),
+	.copy_dst(copy_dst),
+	.copy_length(copy_length),
+	.copy_expand(copy_expand),
+	.copy_busy(copy_busy),
+	.fb_reading_base(fb_reading_base),
 
 	.fb_frames(fb_frames),
 	.fb_base(fb_base),
-    .fb_managed(fb_managed), .fb_ready(fb_ready),
-    .boot_hold(boot_hold),
-    .backlight(backlight)
+	.fb_managed(fb_managed), .fb_ready(fb_ready),
+	.boot_hold(boot_hold),
+	.backlight(backlight)
 );
 
 // f2h_irq bits 2 and 3 (GIC SPI 74 and 75) carry the guest's IRQ (rtl/n70_ih.sv) and the timer wake
 assign HYB_IRQ = dev_irq;
 // Wake the monitor at Main's pre-reconfiguration reset, before AXI goes away.
 assign HYB_FIQ = timer_wake | RESET;
-assign HYB_STATUS = {reinsert_req, boot_hold, restart_req};
-
+// The menu request to serve first (PL_N70_GPI_MENU): 1 restart, 2 reinsert the card, 3 shut down and exit
+wire [1:0] menu_req = shutdown_req ? 2'd3 : restart_req ? 2'd1 : reinsert_req ? 2'd2 : 2'd0;
+assign HYB_STATUS = {menu_req[1], boot_hold, menu_req[0]};
 
 ///////////////////////   VIDEO   ////////////////////////////////
-
-wire copy_start, copy_busy, copy_expand;
-wire [28:0] copy_src, copy_dst;
-wire [15:0] copy_length;
-wire [31:0] fb_reading_base;
-wire fb_managed, fb_ready, boot_hold;
 
 wire        ce_pix, hs, vs, de;
 wire [23:0] rgb;
@@ -293,7 +302,6 @@ n70_ddr_arb ddr_arb_nb
 );
 
 ///////////////////////   AUDIO   ////////////////////////////////
-
 
 wire pa_busy, pa_dout_ready, pa_rd, pa_we;
 wire [7:0] pa_burstcnt, pa_be;
@@ -420,12 +428,12 @@ wire [7:0] cp_burst;
 wire [28:0] cp_addr;
 wire [63:0] cp_rdata, cp_wdata;
 n70_ddr_copy peripheral_copy (
-    .clk(clk_sys), .reset(reset), .start(copy_start),
-    .source(copy_src), .destination(copy_dst), .length(copy_length), .expand(copy_expand),
-    .busy(copy_busy), .done(),
-    .ddr_busy(cp_busy), .burstcnt(cp_burst), .address(cp_addr),
-    .read_data(cp_rdata), .read_valid(cp_valid), .rd(cp_rd),
-    .write_data(cp_wdata), .we(cp_we)
+	.clk(clk_sys), .reset(reset), .start(copy_start),
+	.source(copy_src), .destination(copy_dst), .length(copy_length), .expand(copy_expand),
+	.busy(copy_busy),
+	.ddr_busy(cp_busy), .burstcnt(cp_burst), .address(cp_addr),
+	.read_data(cp_rdata), .read_valid(cp_valid), .rd(cp_rd),
+	.write_data(cp_wdata), .we(cp_we)
 );
 
 wire low_busy, low_valid, low_rd, low_we;
@@ -433,16 +441,16 @@ wire [7:0] low_burst, low_be;
 wire [28:0] low_addr;
 wire [63:0] low_rdata, low_wdata;
 n70_ddr_arb ddr_arb_peripheral (
-    .clk(clk_sys), .reset(reset),
-    .a_busy(nb_busy), .a_burstcnt(nb_burstcnt), .a_addr(nb_addr),
-    .a_dout(nb_dout), .a_dout_ready(nb_dout_ready), .a_rd(nb_rd),
-    .a_din(nb_din), .a_be(nb_be), .a_we(nb_we),
-    .b_busy(cp_busy), .b_burstcnt(cp_burst), .b_addr(cp_addr),
-    .b_dout(cp_rdata), .b_dout_ready(cp_valid), .b_rd(cp_rd),
-    .b_din(cp_wdata), .b_be(8'hff), .b_we(cp_we),
-    .DDRAM_BUSY(low_busy), .DDRAM_BURSTCNT(low_burst), .DDRAM_ADDR(low_addr),
-    .DDRAM_DOUT(low_rdata), .DDRAM_DOUT_READY(low_valid), .DDRAM_RD(low_rd),
-    .DDRAM_DIN(low_wdata), .DDRAM_BE(low_be), .DDRAM_WE(low_we)
+	.clk(clk_sys), .reset(reset),
+	.a_busy(nb_busy), .a_burstcnt(nb_burstcnt), .a_addr(nb_addr),
+	.a_dout(nb_dout), .a_dout_ready(nb_dout_ready), .a_rd(nb_rd),
+	.a_din(nb_din), .a_be(nb_be), .a_we(nb_we),
+	.b_busy(cp_busy), .b_burstcnt(cp_burst), .b_addr(cp_addr),
+	.b_dout(cp_rdata), .b_dout_ready(cp_valid), .b_rd(cp_rd),
+	.b_din(cp_wdata), .b_be(8'hFF), .b_we(cp_we),
+	.DDRAM_BUSY(low_busy), .DDRAM_BURSTCNT(low_burst), .DDRAM_ADDR(low_addr),
+	.DDRAM_DOUT(low_rdata), .DDRAM_DOUT_READY(low_valid), .DDRAM_RD(low_rd),
+	.DDRAM_DIN(low_wdata), .DDRAM_BE(low_be), .DDRAM_WE(low_we)
 );
 
 assign DDRAM_CLK = clk_sys;
@@ -487,11 +495,11 @@ n70_video video
 	.clk(clk_sys),
 	.reset(reset),
 	.fb_base(fb_base),
-    .fb_managed(fb_managed), .fb_ready(fb_ready),
-    .boot_hold(boot_hold),
-    .backlight(backlight),
+	.fb_managed(fb_managed), .fb_ready(fb_ready),
+	.boot_hold(boot_hold),
+	.backlight(backlight),
 	.frames(fb_frames),
-    .reading_base(fb_reading_base),
+	.reading_base(fb_reading_base),
 
 	.DDRAM_BUSY(vd_busy),
 	.DDRAM_BURSTCNT(vd_burstcnt),
@@ -507,6 +515,7 @@ n70_video video
 	.hs(hs),
 	.vs(vs),
 	.de(de),
+	.de_full(HYB_VGA_DE_FULL),
 	.rgb(rgb)
 );
 

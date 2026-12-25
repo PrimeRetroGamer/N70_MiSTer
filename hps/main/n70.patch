@@ -1,3 +1,39 @@
+diff --git a/fpga_io.cpp b/fpga_io.cpp
+index c291bb7..5d0e7b4 100644
+--- a/fpga_io.cpp
++++ b/fpga_io.cpp
+@@ -18,0 +19 @@
++#include "support/n70/n70.h"
+@@ -436,0 +438,4 @@ int fpga_load_rbf(const char *name, const char *cfg, const char *xml)
++		if (!n70_leave()) {
++			n70_refused();
++			return -1;
++		}
+@@ -456,0 +462,6 @@ int fpga_load_rbf(const char *name, const char *cfg, const char *xml)
++	else if (!n70_leave())
++	{
++		n70_refused();
++		close(rbf);
++		return -1;
++	}
+@@ -605,0 +617 @@ void reboot(int cold)
++	n70_leave();
+diff --git a/menu.cpp b/menu.cpp
+--- a/menu.cpp
++++ b/menu.cpp
+@@ -9461,0 +9462,4 @@ static void set_text(const char *message, unsigned char code)
++// N70: an Info() popup (the small one at its corner place, such as the screenshot note) also leaves MENU_INFO; a message
++// after it took that place and size: switch over.
++static int info_small = 0;
++
+@@ -9466 +9470 @@ void InfoMessage(const char *message, int timeout, const char *title)
+-		if (menustate != MENU_INFO)
++		if (menustate != MENU_INFO || info_small)
+@@ -9467,0 +9472,2 @@ void InfoMessage(const char *message, int timeout, const char *title)
++			info_small = 0;
++			OsdSetSize(8);
+@@ -9496,0 +9503 @@ void Info(const char *message, int timeout, int width, int height, int frame)
++		info_small = 1;
 diff --git a/support.h b/support.h
 index edab25b..f4717e3 100644
 --- a/support.h
@@ -13,6 +49,9 @@ diff --git a/user_io.cpp b/user_io.cpp
 index 1bc6f1b..79e6c84 100644
 --- a/user_io.cpp
 +++ b/user_io.cpp
+@@ -445 +445 @@ int user_io_get_kbdemu()
+-	return emu_mode;
++	return n70_keyboard_mode(emu_mode);
 @@ -1397,6 +1397,8 @@ void user_io_init(const char *path, const char *xml)
  		app_restart(path, xml, main);
  	}
@@ -28,3 +67,6 @@ index 1bc6f1b..79e6c84 100644
 +	if (n70_keyboard_key(key, press))
 +		return;
 +
+@@ -4171 +4176 @@ void user_io_kbd(uint16_t key, int press)
+-					if (( key_EMU_SWITCH_1 || key_EMU_SWITCH_2 ) && !is_menu())
++					if (( key_EMU_SWITCH_1 || key_EMU_SWITCH_2 ) && !is_menu() && !n70_active())

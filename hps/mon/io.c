@@ -30,38 +30,38 @@ static const uint32_t g_set[][2] = {
     { 0xFFFECF00u, 0x1u },              // DPLL1_CTL: locked (a clock change waits for it after restoring the setting)
 };
 
-static struct ioreg *io_find(uint32_t pa)
+// the entry of pa, or the free one where it goes (pa 0), 0: neither
+static struct ioreg *io_slot(uint32_t pa)
 {
-    uint32_t h = (pa >> 2) * 2654435761u >> 20, i;
+    uint32_t h = HASH_MULTIPLY(pa >> 2) >> 20, i;
 
     for (i = 0; i < IO_N; i++) {
         struct ioreg *r = &g_io[(h + i) & (IO_N - 1u)];
-        if (r->pa == pa)
+        if (r->pa == pa || !r->pa)
             return r;
-        if (!r->pa) {
-            if (g_io_used >= IO_N - 1u)
-                return 0;
-            g_io_used++;
-            r->pa = pa;
-            return r;
-        }
     }
     return 0;
+}
+
+static struct ioreg *io_find(uint32_t pa)
+{
+    struct ioreg *r = io_slot(pa);
+
+    if (!r || r->pa)
+        return r;
+    if (g_io_used >= IO_N - 1u)
+        return 0;
+    g_io_used++;
+    r->pa = pa;
+    return r;
 }
 
 // the word at pa as the guest last left it (0 if never touched): handing a page over to the FPGA
 uint32_t io_value(uint32_t pa)
 {
-    uint32_t h = (pa >> 2) * 2654435761u >> 20, i;
+    const struct ioreg *r = io_slot(pa);
 
-    for (i = 0; i < IO_N; i++) {
-        struct ioreg *r = &g_io[(h + i) & (IO_N - 1u)];
-        if (r->pa == pa)
-            return r->val;
-        if (!r->pa)
-            return 0;
-    }
-    return 0;
+    return r && r->pa ? r->val : 0;
 }
 
 void io_top(void)
@@ -75,7 +75,7 @@ void io_top(void)
                 best = i;
         if (best == IO_N)
             break;
-        logf("iotop %08x accesses %u val %08x pc %08x", g_io[best].pa, g_io[best].hot, g_io[best].val, g_io[best].pc);
+        mlog("iotop %08x accesses %u val %08x pc %08x", g_io[best].pa, g_io[best].hot, g_io[best].val, g_io[best].pc);
         g_io[best].hot = 0;
     }
     for (i = 0; i < IO_N; i++)
@@ -84,11 +84,7 @@ void io_top(void)
 
 void io_reset(void)
 {
-    uint32_t i;
-    uint8_t *p = (uint8_t *)g_io;
-
-    for (i = 0; i < sizeof g_io; i++)
-        p[i] = 0;
+    memset(g_io, 0, sizeof g_io);
     g_io_used = 0;
 }
 
@@ -106,7 +102,7 @@ uint32_t io_access(uint32_t pa, unsigned size, int write, uint32_t v, uint32_t p
     sub_add(PS_IO_ADVANCE, ts);
     ts = pf_t0();
     if (!r) {
-        logf("io: register table full at %08x", pa);
+        mlog("io: register table full at %08x", pa);
         return 0;
     }
     if (write) {
@@ -117,7 +113,7 @@ uint32_t io_access(uint32_t pa, unsigned size, int write, uint32_t v, uint32_t p
         dev_write(pa, size, v & mask);
         sub_add(PS_IO_DEVICE, ts);
         if (n <= ST->io_log_n)
-            logf("io W %08x %u %08x pc %08x", pa, size, v & mask, pc);
+            mlog("io W %08x %u %08x pc %08x", pa, size, v & mask, pc);
         return 0;
     }
     cur = r->val;
@@ -136,6 +132,6 @@ uint32_t io_access(uint32_t pa, unsigned size, int write, uint32_t v, uint32_t p
     r->pc = pc;
     n = r->nr < 0xFFFFu ? ++r->nr : r->nr;
     if (n <= ST->io_log_n)
-        logf("io R %08x %u %08x pc %08x", pa, size, v, pc);
+        mlog("io R %08x %u %08x pc %08x", pa, size, v, pc);
     return v;
 }

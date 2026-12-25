@@ -19,7 +19,6 @@ import struct, zlib, argparse, hashlib
 STORED = 0x3D0
 ROM_OFFSET = 0x400
 
-
 def unpack(ape, cert):
     expect = struct.unpack_from('<I', ape, cert + 0x20)[0] + 1
     z = zlib.decompressobj(-15)
@@ -31,14 +30,11 @@ def unpack(ape, cert):
         raise ValueError(f'size {len(out):#x}, certificate says {expect:#x}')
     return out[ROM_OFFSET:], end
 
-
 HDR = ['iRestartVector', 'pad', 'iTimeLo', 'iTimeHi', 'iRomBase', 'iRomSize', 'iRomRootDirectoryList',
        'iKernDataAddress', 'iKernelLimit', 'iPrimaryFile', 'iSecondaryFile', 'iCheckSum']
 
-
 def header(rom):
     return {n: struct.unpack_from('<I', rom, 0x7C + 4 * i)[0] for i, n in enumerate(HDR)}
-
 
 def walk(rom, base):
     u = lambda a: struct.unpack_from('<I', rom, a - base)[0]
@@ -47,7 +43,6 @@ def walk(rom, base):
     for i in range(u(rdl)):
         hw, d = u(rdl + 4 + 8 * i), u(rdl + 8 + 8 * i)
         yield from _dir(rom, base, d, f'[hw {hw:#010x}]', set())
-
 
 def _dir(rom, base, addr, path, seen):
     if addr in seen:
@@ -67,7 +62,6 @@ def _dir(rom, base, addr, path, seen):
             yield from _dir(rom, base, lin, full, seen)
         else:
             yield full, att, sz, lin
-
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -92,7 +86,6 @@ def main():
         base = header(rom)['iRomBase']
         for name, att, sz, lin in walk(rom, base):
             print(f'{lin:#010x} {sz:9} {att:#04x} {name}')
-
 
 if __name__ == '__main__':
     main()

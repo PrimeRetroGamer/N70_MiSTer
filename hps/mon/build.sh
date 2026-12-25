@@ -17,6 +17,6 @@ mkdir -p "$out"
     -ffreestanding -fno-tree-loop-distribute-patterns -nostdlib -static \
     -DMON_VERSION="\"$ver\"" -Wl,-T,"$here/link.ld" -Wl,--defsym=MON_VA="$monva" \
     -Wl,--build-id=none -Wl,--no-warn-rwx-segments \
-    -o "$out/n70mon.elf" "$here/start.S" "$here/vectors.S" "$here/main.c" "$here/log.c" "$here/guest.c" "$here/io.c" "$here/dev.c" "$here/lcd.c" "$here/ext.c" "$here/mmc.c" "$here/ssi.c" "$here/dsp.c" "$here/cp15.c" "$here/ldst.c" -lgcc
+    -o "$out/n70mon.elf" "$here/start.S" "$here/vectors.S" "$here"/*.c -lgcc
 "$objcopy" -O binary "$out/n70mon.elf" "$out/n70mon.bin"
 ls -l "$out/n70mon.bin"

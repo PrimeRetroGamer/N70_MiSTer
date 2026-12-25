@@ -4,16 +4,16 @@
 #   N70_sources_<date>.tar = this repository at HEAD, Main_MiSTer at hps/main/UPSTREAM, NeoBAE with its
 #   submodules, FFmpeg, FAAD2, minimp3, OpenCORE AMR, the GLib, PCRE2 and libslirp sources n70net is built from,
 #   and the glibc source of the cross toolchain's C library; SOURCES.md lists each with its pin.
-# Run in Linux (on Windows: WSL Ubuntu-24.04), after release_linux.sh, with the same variables:
+# Run in Linux (on Windows: WSL Ubuntu-24.04), after release.sh, with the same variables:
 #   N70_LINUX_OUT   Linux build directory with deps/ (default hps/build)
-# N70_DATE overrides the date in the name; N70_SRC_OUT the output directory (default local/release).
+# N70_DATE overrides the date in the name; N70_SRC_OUT the output directory (default releases).
 # Needs git, curl, tar, xz and sha256sum. Every component is checked against its pin; any mismatch stops the script.
-set -eu
+set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 deps=${N70_LINUX_OUT:-$here/build}/deps
 date=${N70_DATE:-$(date +%Y%m%d)}
-out=${N70_SRC_OUT:-$root/local/release}
+out=${N70_SRC_OUT:-$root/releases}
 name=N70_sources_$date
 die() { echo "release_sources.sh: $*" >&2; exit 1; }
 g() { git -c safe.directory='*' "$@"; }
@@ -89,7 +89,7 @@ from_git minimp3.tar.xz "minimp3 (n70aud)" "$deps/minimp3" 48e3a085f0e1a99446b34
 from_git opencore-amr-0.1.6.tar.xz "OpenCORE AMR (n70aud, n70midid)" "$deps/opencore-amr" \
     7dba8c32238418ce0b316a852b2224df586ca896 "https://sourceforge.net/projects/opencore-amr/"
 
-# n70net: the Debian packages hps/ctl/build_net.sh links (their source packages) and the libslirp release
+# n70net: the Debian packages hps/net/build.sh links (their source packages) and the libslirp release
 d=https://ftp.debian.org/debian/pool/main
 fetch glib2.0_2.74.6-2+deb12u9.dsc "$d/g/glib2.0/glib2.0_2.74.6-2+deb12u9.dsc" \
     bd8e8cd8d251c2365a02258bf4d6c44721289ac44c3a2477c140ce253bdb4b41
@@ -111,9 +111,15 @@ fetch libslirp_4.9.8.orig.tar.bz2 "$d/libs/libslirp/libslirp_4.9.8.orig.tar.bz2"
 row libslirp_4.9.8.orig.tar.bz2 "libslirp (n70net)" 4.9.8 "$d/libs/libslirp/"
 
 # the C library every Linux helper links statically: Ubuntu 24.04's libc6-armhf-cross is built from this glibc
+case $(dpkg-query -W -f '${Version}' libc6-dev-armhf-cross) in
+2.39-0ubuntu8cross*) ;;
+*) die "another libc6-dev-armhf-cross than 2.39-0ubuntu8 is installed: pin its source here" ;;
+esac
 l=https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/glibc/2.39-0ubuntu8
-fetch glibc_2.39-0ubuntu8.dsc "$l/glibc_2.39-0ubuntu8.dsc" af44b50b4aba75916f920337523d89698c465fafb720268bb87b2555000bea7a
-fetch glibc_2.39.orig.tar.xz "$l/glibc_2.39.orig.tar.xz" f77bd47cf8170c57365ae7bf86696c118adb3b120d3259c64c502d3dc1e2d926
+fetch glibc_2.39-0ubuntu8.dsc "$l/glibc_2.39-0ubuntu8.dsc" \
+    af44b50b4aba75916f920337523d89698c465fafb720268bb87b2555000bea7a
+fetch glibc_2.39.orig.tar.xz "$l/glibc_2.39.orig.tar.xz" \
+    f77bd47cf8170c57365ae7bf86696c118adb3b120d3259c64c502d3dc1e2d926
 fetch glibc_2.39-0ubuntu8.debian.tar.xz "$l/glibc_2.39-0ubuntu8.debian.tar.xz" \
     24d8627f34850f05554158b085499d255c67af27be9762d6a911b168852c1dd2
 row "glibc_2.39*" "GNU C Library (n70ctl, n70aud, n70vid, n70midid, n70net), Ubuntu source package" 2.39-0ubuntu8 \

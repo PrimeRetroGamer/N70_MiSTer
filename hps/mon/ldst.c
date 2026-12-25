@@ -3,7 +3,7 @@
 #include "ldst.h"
 
 #define MODE_USER 0x10u
-#define MODE_SYS 0x1fu
+#define MODE_SYS 0x1Fu
 
 struct wr {
     uint32_t v;
@@ -50,7 +50,7 @@ static uint32_t reg(const struct ctx *c, unsigned mode, unsigned n)
     return c->ops->get_reg(c->ops->ctx, mode, n);
 }
 
-// RTL feeds fetch_PC, one fetch past the operand PC, to a stored r15
+// a stored r15 is one instruction past the pc that operands read
 static uint32_t store_pc(const struct ctx *c)
 {
     return c->pc + 12u;
@@ -105,10 +105,6 @@ static int finish(struct ctx *c)
         if (c->spsr) {
             r->next_pc = c->pc_val;
             r->thumb = 0;
-        } else if (c->uldm) {
-            // the ARM925T is ARMv4T, an LDM to pc does not interwork
-            r->thumb = 0;
-            r->next_pc = c->pc_val & ~3u;
         } else {
             r->thumb = c->pc_val & 1;
             r->next_pc = c->pc_val & (r->thumb ? ~1u : ~3u);
@@ -119,12 +115,12 @@ static int finish(struct ctx *c)
 
 static uint32_t sext8(uint32_t v)
 {
-    return (v & 0x80u) ? (v & 0xffu) | 0xffffff00u : (v & 0xffu);
+    return (v & 0x80u) ? (v & 0xFFu) | 0xFFFFFF00u : (v & 0xFFu);
 }
 
 static uint32_t sext16(uint32_t v)
 {
-    return (v & 0x8000u) ? (v & 0xffffu) | 0xffff0000u : (v & 0xffffu);
+    return (v & 0x8000u) ? (v & 0xFFFFu) | 0xFFFF0000u : (v & 0xFFFFu);
 }
 
 static int do_single(struct ctx *c, const struct xfer *x)
@@ -148,21 +144,22 @@ static int do_single(struct ctx *c, const struct xfer *x)
         if (mem_access(c, va, x->size, 0, x->user, &d, ea))
             return LDST_FAULT;
         if (x->size == 4)
-            queue(c, c->mode, x->rd, (ea & 3u) ? d >> ((ea & 3u) * 8u) | d << (32u - (ea & 3u) * 8u) : d);   // an unaligned word load rotates
+            // an unaligned word load rotates
+            queue(c, c->mode, x->rd, (ea & 3u) ? d >> ((ea & 3u) * 8u) | d << (32u - (ea & 3u) * 8u) : d);
         else if (x->size == 2 && !x->sign)
-            queue(c, c->mode, x->rd, d & 0xffffu);
+            queue(c, c->mode, x->rd, d & 0xFFFFu);
         else if (x->size == 2)
             queue(c, c->mode, x->rd, (ea & 1u) ? sext8(d) : sext16(d));
         else
-            queue(c, c->mode, x->rd, x->sign ? sext8(d) : d & 0xffu);
+            queue(c, c->mode, x->rd, x->sign ? sext8(d) : d & 0xFFu);
         if (x->wb && x->rd != x->rn)
             queue(c, c->mode, x->rn, addr);
     } else {
         d = x->rd == 15 ? store_pc(c) : reg(c, c->mode, x->rd);
         if (x->size == 2)
-            d &= 0xffffu;
+            d &= 0xFFFFu;
         else if (x->size == 1)
-            d &= 0xffu;
+            d &= 0xFFu;
         if (mem_access(c, va, x->size, 1, x->user, &d, ea))
             return LDST_FAULT;
         if (x->wb)
@@ -185,12 +182,12 @@ static int do_swap(struct ctx *c, uint32_t insn)
         return LDST_FAULT;
     nv = reg(c, c->mode, rm);
     if (size == 1)
-        nv &= 0xffu;
+        nv &= 0xFFu;
     if (mem_access(c, va, size, 0, 0, &old, ea))
         return LDST_FAULT;
     if (mem_access(c, va, size, 1, 0, &nv, ea))
         return LDST_FAULT;
-    queue(c, c->mode, rd, size == 1 ? old & 0xffu : old);
+    queue(c, c->mode, rd, size == 1 ? old & 0xFFu : old);
     return LDST_DONE;
 }
 
@@ -273,8 +270,8 @@ static uint32_t shifted(const struct ctx *c, uint32_t insn, uint32_t cpsr)
         return amt ? v >> amt : 0;
     case 2:
         if (!amt)
-            return (v & 0x80000000u) ? 0xffffffffu : 0;
-        return (v >> amt) | ((v & 0x80000000u) ? ~(0xffffffffu >> amt) : 0);
+            return (v & 0x80000000u) ? 0xFFFFFFFFu : 0;
+        return (v >> amt) | ((v & 0x80000000u) ? ~(0xFFFFFFFFu >> amt) : 0);
     default:
         if (!amt)
             return (v >> 1) | ((cpsr & 0x20000000u) ? 0x80000000u : 0);
@@ -287,11 +284,11 @@ static int arm_exec(struct ctx *c, uint32_t insn, uint32_t cpsr)
     unsigned cls = (insn >> 25) & 7u;
     struct xfer x;
 
-    if ((insn >> 28) == 0xfu)
+    if ((insn >> 28) == 0xFu)
         return LDST_UNSUP;
-    if ((insn & 0x0fb00ff0u) == 0x01000090u)
+    if ((insn & 0x0FB00FF0u) == 0x01000090u)
         return do_swap(c, insn);
-    if ((insn & 0x0fff0ff0u) == 0x01a00000u) {
+    if ((insn & 0x0FFF0FF0u) == 0x01A00000u) {
         // `mov rd, rm` without S or shift, the User::Leave entry word; pc as rd or rm stays unsupported
         unsigned rd = (insn >> 12) & 15u, rm = insn & 15u;
 
@@ -312,7 +309,7 @@ static int arm_exec(struct ctx *c, uint32_t insn, uint32_t cpsr)
     if (cls == 4) {
         struct blk b;
         b.rn = x.rn;
-        b.list = insn & 0xffffu;
+        b.list = insn & 0xFFFFu;
         b.load = x.load;
         b.pre = x.pre;
         b.up = x.up;
@@ -326,19 +323,19 @@ static int arm_exec(struct ctx *c, uint32_t insn, uint32_t cpsr)
         x.size = (insn & (1u << 22)) ? 1u : 4u;
         x.wb = !x.pre || ((insn >> 21) & 1u);
         x.user = !x.pre && ((insn >> 21) & 1u);
-        x.off = cls == 3 ? shifted(c, insn, cpsr) : insn & 0xfffu;
+        x.off = cls == 3 ? shifted(c, insn, cpsr) : insn & 0xFFFu;
         return do_single(c, &x);
     }
     if (cls == 0 && (insn & 0x90u) == 0x90u && (insn & 0x60u)) {
         unsigned sh = (insn >> 5) & 3u;
         if (!x.load && sh != 1)
             return LDST_UNSUP;
-        if (!(insn & (1u << 22)) && (insn & 0xf00u))
+        if (!(insn & (1u << 22)) && (insn & 0xF00u))
             return LDST_UNSUP;
         x.size = sh == 2 ? 1u : 2u;
         x.sign = sh >= 2;
         x.wb = !x.pre || ((insn >> 21) & 1u);
-        x.off = (insn & (1u << 22)) ? ((insn >> 4) & 0xf0u) | (insn & 0xfu) : reg(c, c->mode, insn & 15u);
+        x.off = (insn & (1u << 22)) ? ((insn >> 4) & 0xF0u) | (insn & 0xFu) : reg(c, c->mode, insn & 15u);
         return do_single(c, &x);
     }
     return LDST_UNSUP;
@@ -346,20 +343,22 @@ static int arm_exec(struct ctx *c, uint32_t insn, uint32_t cpsr)
 
 static int thumb_exec(struct ctx *c, uint32_t insn)
 {
-    struct xfer x;
+    struct xfer x = {.size = 4, .pre = 1, .up = 1};
     struct blk b;
     unsigned top = (insn >> 12) & 15u;
-
-    x.rn = 0; x.rd = 0; x.size = 4; x.load = 0; x.sign = 0; x.pre = 1; x.up = 1; x.wb = 0; x.user = 0; x.off = 0;
 
     switch (top) {
     case 4:
         if (!(insn & 0x800u))
             return LDST_UNSUP;
-        x.rn = 15; x.rd = (insn >> 8) & 7u; x.load = 1; x.off = (insn & 0xffu) << 2;
+        x.rn = 15;
+        x.rd = (insn >> 8) & 7u;
+        x.load = 1;
+        x.off = (insn & 0xFFu) << 2;
         return do_single(c, &x);
     case 5:
-        x.rn = (insn >> 3) & 7u; x.rd = insn & 7u;
+        x.rn = (insn >> 3) & 7u;
+        x.rd = insn & 7u;
         x.off = reg(c, c->mode, (insn >> 6) & 7u);
         if (!(insn & 0x200u)) {
             x.load = (insn >> 11) & 1u;
@@ -373,30 +372,46 @@ static int thumb_exec(struct ctx *c, uint32_t insn)
         return do_single(c, &x);
     case 6:
     case 7:
-        x.rn = (insn >> 3) & 7u; x.rd = insn & 7u; x.load = (insn >> 11) & 1u;
+        x.rn = (insn >> 3) & 7u;
+        x.rd = insn & 7u;
+        x.load = (insn >> 11) & 1u;
         x.size = (insn & 0x1000u) ? 1u : 4u;
         x.off = ((insn >> 6) & 31u) * x.size;
         return do_single(c, &x);
     case 8:
-        x.rn = (insn >> 3) & 7u; x.rd = insn & 7u; x.load = (insn >> 11) & 1u;
+        x.rn = (insn >> 3) & 7u;
+        x.rd = insn & 7u;
+        x.load = (insn >> 11) & 1u;
         x.size = 2;
         x.off = ((insn >> 6) & 31u) * 2u;
         return do_single(c, &x);
     case 9:
-        x.rn = 13; x.rd = (insn >> 8) & 7u; x.load = (insn >> 11) & 1u; x.off = (insn & 0xffu) << 2;
+        x.rn = 13;
+        x.rd = (insn >> 8) & 7u;
+        x.load = (insn >> 11) & 1u;
+        x.off = (insn & 0xFFu) << 2;
         return do_single(c, &x);
     case 11:
         if ((insn & 0x0600u) != 0x0400u)
             return LDST_UNSUP;
-        b.rn = 13; b.load = (insn >> 11) & 1u; b.s = 0; b.wb = 1;
-        b.pre = !b.load; b.up = b.load;
-        b.list = insn & 0xffu;
+        b.rn = 13;
+        b.load = (insn >> 11) & 1u;
+        b.s = 0;
+        b.wb = 1;
+        b.pre = !b.load;
+        b.up = b.load;
+        b.list = insn & 0xFFu;
         if (insn & 0x100u)
             b.list |= b.load ? 0x8000u : 0x4000u;
         return do_block(c, &b);
     case 12:
-        b.rn = (insn >> 8) & 7u; b.load = (insn >> 11) & 1u; b.s = 0; b.wb = 1; b.pre = 0; b.up = 1;
-        b.list = insn & 0xffu;
+        b.rn = (insn >> 8) & 7u;
+        b.load = (insn >> 11) & 1u;
+        b.s = 0;
+        b.wb = 1;
+        b.pre = 0;
+        b.up = 1;
+        b.list = insn & 0xFFu;
         return do_block(c, &b);
     default:
         return LDST_UNSUP;
@@ -419,7 +434,7 @@ static int ldst_run(uint32_t insn, int thumb, uint32_t pc, uint32_t cpsr, const 
     c.ops = ops;
     c.res = res;
     c.pc = pc;
-    c.mode = cpsr & 0x1fu;
+    c.mode = cpsr & 0x1Fu;
     c.thumb = thumb != 0;
     c.nw = 0;
     c.pc_set = 0;
@@ -427,7 +442,7 @@ static int ldst_run(uint32_t insn, int thumb, uint32_t pc, uint32_t cpsr, const 
     c.spsr = 0;
     c.uldm = uldm;
 
-    s = c.thumb ? thumb_exec(&c, insn & 0xffffu) : arm_exec(&c, insn, cpsr);
+    s = c.thumb ? thumb_exec(&c, insn & 0xFFFFu) : arm_exec(&c, insn, cpsr);
     if (s == LDST_DONE)
         return finish(&c);
     res->status = s;

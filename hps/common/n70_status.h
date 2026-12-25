@@ -7,56 +7,66 @@
 #include <stdint.h>
 
 #define N70ST_MAGIC     0x5453374Eu     // "N7ST"
-#define N70ST_LAYOUT    4u
 
 enum { N70ST_STATE_BOOT = 0, N70ST_STATE_RUN = 1, N70ST_STATE_PARKED = 2 };
 enum {
-    N70ST_PARK_NONE = 0, N70ST_PARK_REQUEST = 1, N70ST_PARK_FATAL = 2, N70ST_PARK_HALT = 3,
-    N70ST_PARK_CORE_EXIT = 4
+    N70ST_PARK_NONE = 0, N70ST_PARK_REQUEST = 1, N70ST_PARK_FATAL = 2, N70ST_PARK_CORE_EXIT = 4
 };
 // debug mailbox: n70ctl writes args, then cmd; the monitor writes the result and sets ack = cmd. The ids are
-// internal: people type the names in n70ctl.c g_cmd_names (n70ctl cmd lists them).
+// internal: people type the names in n70ctl.c COMMANDS (n70ctl cmd lists them).
 enum {
     N70CMD_NONE = 0,
     // switches and measurements (1-9)
     N70CMD_PING = 1,        // res[0] = arg[0] + 1
-    N70CMD_EVLOG = 2,       // arg[0] 1: also log routine events (modem replies, card commands, sound streams, MMU switches); 0: off (default)
-    N70CMD_PROF = 3,        // arg[0] 1: log where core 1's time goes every 5 s (main.c prof_tick); 2: plus frame intervals ("fi" lines); 3: plus a trace of device events, presents and sleeps ("tr" lines); 4/5: plus pc samples; 6: per-frame execution budget; 0: off
-    N70CMD_CPUSPEED = 4,    // arg[0]: guest instructions per ms (CPU speed limit), 0: follow the OSD; 1: log statistics; 3: arg[1] = instructions refunded per guest branch mispredict in 1/16. res[0] = the budget in use
+    // arg[0] 1: also log routine events (modem replies, card commands, sound streams, MMU switches); 0: off (default)
+    N70CMD_EVLOG = 2,
+    // arg[0] 1: log where core 1's time goes every 5 s (prof.c); 2: plus frame intervals ("fi" lines); 3:
+    // plus a trace of device events, presents and sleeps ("tr" lines); 4/5: plus pc samples; 6: per-frame execution
+    // budget; 0: off
+    N70CMD_PROF = 3,
+    // arg[0]: guest instructions per ms (CPU speed limit), 0: follow the OSD; 1: log statistics.
+    // res[0] = the budget in use
+    N70CMD_CPUSPEED = 4,
     N70CMD_JAUDIO = 5,    // next Java launch: 0 follow OSD, 1 accelerated, 2 stock
     N70CMD_LCDPROF = 6,     // arg[0] 1: start counting LCD panel traffic and frames shown; 0: stop and log
     N70CMD_MMCPROF = 7,     // arg[0] 1: start card measurements; 0: stop and log
     N70CMD_IOTOP = 8,       // log the most-read I/O registers since the last IOTOP, with the last reader's pc
-    N70CMD_AUDKEEP = 9,    // arg[0] us: sound kept queued before the phone may send the next PCM buffer; 0: log + clear queue stats
+    // arg[0] us: sound kept queued before the phone may send the next PCM buffer; 0: log + clear queue stats
+    N70CMD_AUDKEEP = 9,
     // guest inspection and probes (10-17)
-    N70CMD_RDVA = 10,       // res[0..3] = the guest words at VA arg[0] through the guest's current tables; arg[1] n: also log n words (<= 256; more: copied to PL_TRACE_BASE)
+    // res[0..3] = the guest words at VA arg[0] through the guest's current tables; arg[1] n: also log n words (<= 256;
+    // more: copied to PL_TRACE_BASE)
+    N70CMD_RDVA = 10,
     N70CMD_POKEVA = 11,     // guest word at VA arg[0] := arg[1] if it holds arg[2] (diagnostics); res[0] 1 = done
     N70CMD_WATCH = 12,      // arg[0] guest VA: log stores to its 8 bytes (A9 watchpoints, first 24 hits); 0 off
-    N70CMD_FNPROBE = 13,    // arg[0] VA (bit 0: Thumb) of a function starting with a push, arg[1] n: count its callers for n calls, then log; arg[0] 0: stop + log; arg[2] 1: each call also logs r0-r3 and 10 words at r1, 2: plus
-                            // code addresses on the caller's stack, 3: plus the Java VM call frame at [[r0]+4] and 10 words at
-                            // its return address; arg[3] f + 1: only calls with r1 == f count
+    // arg[0] VA (bit 0: Thumb) of a function starting with a push, arg[1] n: count its callers for n calls, then log;
+    // arg[0] 0: stop + log; arg[2] 1: each call also logs r0-r3 and 10 words at r1, 2: plus code addresses on the
+    // caller's stack, 3: plus the Java VM call frame at [[r0]+4] and 10 words at its return address; arg[3] f + 1:
+    // only calls with r1 == f count
+    N70CMD_FNPROBE = 13,
     N70CMD_SVCLOG = 14,     // log the guest's next arg[0] executive calls (SWIs) made from RAM-loaded code
     N70CMD_IMBLOG = 15,     // arg[0]: log the next n I-cache range invalidates (JIT code installs); 0 off
                             // high bit: report scan statistics
-    N70CMD_SWTRACE = 16,    // arg[0] n: record the next n thread switches (<= 32768; guest.c guest_swtrace)
+    N70CMD_SWTRACE = 16,    // arg[0] n: record the next n thread switches (<= 32768; swtrace.c)
     N70CMD_PTAUDIT = 17,    // arg[0] 1: every guest TLB flush also checks all watched page tables, logs missed changes
-    N70CMD_JAVACLOCK = 18,  // 0 off, 1 on, 2 query, 3 follow OSD; res: enabled, hook installs, corrected reads, stock fallbacks
-    // sent by n70ctl itself (32 up): boot, the watcher, keys / press, uart
-    N70CMD_KEYS = 32,       // keypad: arg[0] = keys down, bit row * 4 + col of the matrix (n70ctl keys / press)
+    // 0 off, 1 on, 2 query, 3 follow OSD; res: enabled, hook installs, corrected reads, stock fallbacks
+    N70CMD_JAVACLOCK = 18,
+    // sent by n70ctl itself (32 up): boot, the watcher, press, uart
+    N70CMD_KEYS = 32,       // keypad: arg[0] = keys down, bit row * 4 + col of the matrix (n70ctl press)
     N70CMD_UART = 33,       // UART1 input: arg[0] = byte count (<= 12), arg[1..3] = bytes
     N70CMD_FPGA = 34,       // the N70 core is loaded (n70ctl checked it): keypad to the FPGA; res[0] 1 = done
     N70CMD_CLEAN = 35,      // clean core 1's D-cache to DDR (before Linux reads guest memory or the NAND chip)
     N70CMD_SIGNAL = 36, // arg[0]: signal percent in low byte, dBm magnitude in next byte
     N70CMD_BATTERY = 37,    // arg[0]: battery bars in low byte, charger state in next byte
     N70CMD_INTERNET_SETUP = 38, // request the native MiSTer Internet configuration message
+    N70CMD_POWER = 39,      // the power key: arg[0] = 1 down, 0 up; res[0] 1 = the phone takes keys
 };
 enum { N70PROV_SENT = 1, N70PROV_WAIT = 2, N70PROV_DISABLED = 3, N70PROV_ALREADY_SENT = 4 };
 enum { N70T_CP15 = 0, N70T_IO = 1, N70T_FILL = 2, N70T_ALIGN = 3, N70T_GDABT = 4, N70T_GPABT = 5, N70T_TICK = 6,
        N70T_DROP = 7, N70T_GIRQ = 8, N70T_WFI = 9, N70T_N = 10 };
 #define N70T_NAMES { "cp15", "io", "fill", "align", "g-dabt", "g-pabt", "tick", "drop", "g-irq", "wfi" }
-enum { N70_FK_NONE = 0, N70_FK_UND = 1, N70_FK_SVC = 2, N70_FK_PABT = 3, N70_FK_DABT = 4, N70_FK_IRQ = 5,
-       N70_FK_FIQ = 6, N70_FK_RST = 7, N70_FK_ASSERT = 8, N70_FK_PATCH = 9, N70_FK_CP15 = 10, N70_FK_EMUL = 11,
-       N70_FK_SHADOW = 12, N70_FK_WINDOW = 13 };
+enum { N70_FK_NONE = 0, N70_FK_PABT = 3, N70_FK_DABT = 4, N70_FK_FIQ = 6, N70_FK_PATCH = 9, N70_FK_CP15 = 10,
+       N70_FK_EMUL = 11, N70_FK_SHADOW = 12, N70_FK_WINDOW = 13 };
 
 struct n70st_fatal {
     uint32_t kind;
@@ -75,7 +85,6 @@ struct n70st_fatal {
 
 struct n70st {
     uint32_t magic;
-    uint32_t layout;
     char version[16];
     uint32_t state;
     uint32_t park_reason;
@@ -105,7 +114,7 @@ struct n70st {
     uint32_t clock_gen;     // changes it when the phone sets its clock and counts that here (n70ctl saves)
     uint32_t boot_opts;     // n70ctl: N70BOOT_* (read once, when the monitor patches the ROM)
     uint32_t battery_menu;  // monitor's last Battery selection from the FPGA
-    uint32_t restart_req;   // monitor: the phone has shut itself down; the watcher restarts it
+    uint32_t restart_req;   // monitor: the phone has shut itself down, its writes complete; the watcher stops it
 };
 
 #define N70BOOT_FPGA_GPI    2u      // the controller found the N70 ready signature on the HPS GPIO port
@@ -119,7 +128,7 @@ struct n70st {
 enum { N70BAT_SIMULATE = 8, N70BAT_CHARGING = 9 };
 enum { N70CHARGER_UNPLUGGED = 1, N70CHARGER_CHARGING = 3, N70CHARGER_FULL = 4 };
 
-_Static_assert(sizeof(struct n70st) <= 0xFF0, "status block below the c1rst words");
+_Static_assert(sizeof(struct n70st) <= 0x1000, "the status block fits its page");
 
 #define N70WALLET_MAGIC 0x544C4157u     // "WALT"
 #define N70WALLET_SLOTS 31u

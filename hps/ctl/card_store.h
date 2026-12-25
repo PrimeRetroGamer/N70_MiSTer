@@ -20,5 +20,12 @@ int card_mark(struct card_store *card);
 // Writes the journal up to its last mark back into the folder. Afterwards the store no longer matches the folder:
 // close it and open the folder again.
 int card_commit(struct card_store *card);
+// Entries the last write-back left out: names the folder can't hold (a line in the log each)
+unsigned card_left_out(const struct card_store *card);
+// Just after card_open: the last session's changes are still only in the journal; the errno of their write-back
+int card_unsaved(const struct card_store *card);
+// Gives the folder a new volume serial for its next open, for a card reinserted while the phone runs: its contents may
+// differ from what the phone's FAT remembers. Otherwise the serial never changes, as on a real card.
+int card_renew_serial(const char *folder);
 
 #endif
