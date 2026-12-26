@@ -1,0 +1,91 @@
+diff --git a/fpga_io.cpp b/fpga_io.cpp
+index c291bb7..5d0e7b4 100644
+--- a/fpga_io.cpp
++++ b/fpga_io.cpp
+@@ -18,0 +19 @@
++#include "support/n70/n70.h"
+@@ -436,0 +438,4 @@ int fpga_load_rbf(const char *name, const char *cfg, const char *xml)
++		if (!n70_leave()) {
++			n70_refused();
++			return -1;
++		}
+@@ -456,0 +462,6 @@ int fpga_load_rbf(const char *name, const char *cfg, const char *xml)
++	else if (!n70_leave())
++	{
++		n70_refused();
++		close(rbf);
++		return -1;
++	}
+@@ -605,0 +617 @@ void reboot(int cold)
++	n70_leave();
+diff --git a/menu.cpp b/menu.cpp
+--- a/menu.cpp
++++ b/menu.cpp
+@@ -9461,0 +9462,22 @@ static void set_text(const char *message, unsigned char code)
++// N70: a message box (wide, in the middle) and an Info() popup (small, in the corner) both leave MENU_INFO, and one
++// after the other would take its place and size. The OSD takes a box's height on the screen over every other frame
++// only: the old one closes for 50 ms first, or the new one would show at its place for a moment.
++static int info_small = 0;
++
++static void change_box(int small)
++{
++	if (menustate != MENU_NONE2 && info_small != small)
++	{
++		OsdDisable();
++		OsdSetSize(8);
++		usleep(50000);
++		menustate = MENU_NONE2;
++	}
++	info_small = small;
++}
++
++int menu_popup()
++{
++	return menustate == MENU_INFO && info_small;
++}
++
+@@ -9465,0 +9488 @@ void InfoMessage(const char *message, int timeout, const char *title)
++		change_box(0);
+@@ -9495,0 +9519 @@ void Info(const char *message, int timeout, int width, int height, int frame)
++		change_box(1);
+diff --git a/menu.h b/menu.h
+--- a/menu.h
++++ b/menu.h
+@@ -28,0 +29 @@
++int menu_popup();
+diff --git a/support.h b/support.h
+index edab25b..f4717e3 100644
+--- a/support.h
++++ b/support.h
+@@ -109,3 +109,6 @@
+ 
+ // cores without consolidated support code
+ #include "support/core/core_ids.h"
++
++// N70
++#include "support/n70/n70.h"
+diff --git a/user_io.cpp b/user_io.cpp
+index 1bc6f1b..79e6c84 100644
+--- a/user_io.cpp
++++ b/user_io.cpp
+@@ -445 +445 @@ int user_io_get_kbdemu()
+-	return emu_mode;
++	return n70_keyboard_mode(emu_mode);
+@@ -1397,6 +1397,8 @@ void user_io_init(const char *path, const char *xml)
+ 		app_restart(path, xml, main);
+ 	}
+ 
++	n70_init(user_io_get_core_name());
++
+ 	uint8_t hotswap[4] = {};
+ 	ide_reset(hotswap);
+ 
+@@ -3790,2 +3792,5 @@
+ static void send_keycode(unsigned short key, int press)
+ {
++	if (n70_keyboard_key(key, press))
++		return;
++
+@@ -4171 +4176 @@ void user_io_kbd(uint16_t key, int press)
+-					if (( key_EMU_SWITCH_1 || key_EMU_SWITCH_2 ) && !is_menu())
++					if (( key_EMU_SWITCH_1 || key_EMU_SWITCH_2 ) && !is_menu() && !n70_active())

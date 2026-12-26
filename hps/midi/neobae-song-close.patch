@@ -1,0 +1,92 @@
+--- a/neobae/src/BAE_Source/Common/GenPatch.c
++++ b/neobae/src/BAE_Source/Common/GenPatch.c
+@@ -1492,7 +1492,7 @@
+ // Given a valid GM_Song pointer and an instrument this will release
+ // an instrument. The freeSamples flag will release samples
+ static OPErr PV_UnloadSongInstrument(GM_Song *pSong, XLongResourceID instrument,
+-                                            bool freeSamples)
++                                            bool freeSamples, bool voicesStopped)
+ {
+     register GM_Instrument      *theI;
+     register OPErr              theErr;
+@@ -1503,7 +1503,8 @@
+         if (pSong)
+         {
+             // make sure this instrumen isn't playing anywhere
+-            GM_KillSongInstrument(pSong, instrument);
++            if (!voicesStopped)
++                GM_KillSongInstrument(pSong, instrument);
+ 
+             theErr = NO_ERR;
+             theI = pSong->instrumentData[instrument];
+@@ -1533,7 +1534,7 @@
+ // Can return STILL_PLAYING if instrument fails to unload
+ OPErr GM_UnloadInstrument(GM_Song *pSong, XLongResourceID instrument)
+ {
+-    return PV_UnloadSongInstrument(pSong, instrument, TRUE);
++    return PV_UnloadSongInstrument(pSong, instrument, TRUE, FALSE);
+ }
+ 
+ // Scan the midi file and determine which instrument that need to be loaded and load them.
+@@ -1730,7 +1731,7 @@
+     
+         if (theErr != NO_ERR)
+         {
+-            GM_UnloadSongInstruments(theSong);      // ignore error
++            GM_UnloadSongInstruments(theSong, FALSE);      // ignore error
+         }
+         else if (loadInstruments &&
+                  ((theSong->songFlags & SONG_FLAG_IS_RMF) || theSong->RMFInstrumentIDs[0] > 0))
+@@ -1749,7 +1750,7 @@
+ }
+ 
+ // unload all instruments associated to this song. Follow remaps.
+-OPErr GM_UnloadSongInstruments(GM_Song *pSong)
++OPErr GM_UnloadSongInstruments(GM_Song *pSong, bool voicesStopped)
+ {
+     int16_t       count;
+     OPErr           err;
+@@ -1768,7 +1769,7 @@
+             {
+                 realInstrument = (XLongResourceID)count;    // failed, no alias, so try to load instrument passed
+             }
+-            err = GM_UnloadInstrument(pSong, realInstrument);
++            err = PV_UnloadSongInstrument(pSong, realInstrument, TRUE, voicesStopped);
+         }
+     }
+     return err;
+--- a/neobae/src/BAE_Source/Common/GenSong.c
++++ b/neobae/src/BAE_Source/Common/GenSong.c
+@@ -1416,8 +1416,10 @@
+     GM_EndSong(threadContext, pSong);
+     if (pSong)
+     {
+-        GM_KillSongNotes(pSong); // we must kill the notes because we are about to free
+-                                 // instrument memory
++        /* Stop the voices on the owning mixer once before releasing any instruments. */
++        GM_Mixer *previous = GM_SetCurrentMixer(pSong->pMixer ? pSong->pMixer : MusicGlobals);
++        GM_KillSongNotes(pSong);
++        GM_SetCurrentMixer(previous);
+         if (pSong->processingSlice == FALSE)
+         {
+             GM_PauseSong(pSong, TRUE);
+@@ -1429,7 +1431,7 @@
+             pSong->sequenceDataSize = 0;
+             // in case the decoder thread comes to life
+             // GM_SetCacheSamples(pSong, FALSE);
+-            err = GM_UnloadSongInstruments(pSong);
++            err = GM_UnloadSongInstruments(pSong, TRUE);
+             if (err == NO_ERR)
+             {
+                 if (pSong->disposeSongDataWhenDone)
+--- a/neobae/src/BAE_Source/Common/GenSnd.h
++++ b/neobae/src/BAE_Source/Common/GenSnd.h
+@@ -2145,7 +2145,7 @@
+ 
+     // Will unload all instruments assoicated to this song. Will follow remaps or instrument aliases.
+     // can return STILL_PLAYING if instruments are still in process. Call again to clear
+-    OPErr GM_UnloadSongInstruments(GM_Song *theSong);
++    OPErr GM_UnloadSongInstruments(GM_Song *theSong, bool voicesStopped);
+ 
+     // Will load an instrument to this song. Will follow remaps or instrument aliases.
+     OPErr GM_LoadSongInstrument(GM_Song *pSong,

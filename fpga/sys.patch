@@ -1,0 +1,678 @@
+N70 changes to Template_MiSTer's sys/ (https://github.com/MiSTer-devel/Template_MiSTer, commit d6324f2):
+fpga/sys is that sys/ with this patch applied. The OSD is blue (osd.v), and on analog video it is drawn on the whole
+raster (sys_top.v). The rest is under N70_HYBRID: the HPS-to-FPGA AXI bridge to the core (sysmem h2f ports, and
+h2f_axi3_to_lite from BigMig, see NOTICE.md), the gp_in sideband and the core's interrupt lines to the HPS.
+To check or redo it from a Template_MiSTer checkout at d6324f2:
+    git apply --directory=. fpga/sys.patch     (inside the checkout, with this file copied there)
+    git diff --no-index <checkout>/sys fpga/sys    (from the repo root: no difference)
+
+diff --git a/sys/emu_ports.vh b/sys/emu_ports.vh
+index 79c8a3a..eaa3b14 100644
+--- a/sys/emu_ports.vh
++++ b/sys/emu_ports.vh
+@@ -157,3 +157,32 @@ input   [6:0] USER_IN,
+ output  [6:0] USER_OUT,
+ 
+ input         OSD_STATUS
++`ifdef N70_HYBRID
++
++// h2f AXI-Lite slave; the leading comma is inside the guard so the stock port list is unchanged
++,
++output        HYB_AXI_CLK,
++output        HYB_AXI_RSTN,
++output        HYB_IRQ,
++output        HYB_FIQ,
++output  [2:0] HYB_STATUS,
++output        HYB_VGA_DE_FULL,     // VGA_DE of the whole raster, for the analog OSD
++input  [29:0] HYB_AXI_AWADDR,
++input         HYB_AXI_AWVALID,
++output        HYB_AXI_AWREADY,
++input  [31:0] HYB_AXI_WDATA,
++input   [3:0] HYB_AXI_WSTRB,
++input         HYB_AXI_WVALID,
++output        HYB_AXI_WREADY,
++output  [1:0] HYB_AXI_BRESP,
++output        HYB_AXI_BVALID,
++input         HYB_AXI_BREADY,
++input  [29:0] HYB_AXI_ARADDR,
++input   [2:0] HYB_AXI_ARSIZE,      // access size (n70_bridge: NAND data port)
++input         HYB_AXI_ARVALID,
++output        HYB_AXI_ARREADY,
++output [31:0] HYB_AXI_RDATA,
++output  [1:0] HYB_AXI_RRESP,
++output        HYB_AXI_RVALID,
++input         HYB_AXI_RREADY
++`endif
+diff --git a/sys/h2f_axi3_to_lite.v b/sys/h2f_axi3_to_lite.v
+new file mode 100644
+index 0000000..5b6b5bb
+--- /dev/null
++++ b/sys/h2f_axi3_to_lite.v
+@@ -0,0 +1,146 @@
++// Copyright 2026 Ruben Aparicio
++//
++// This file is part of BigMig
++//
++// BigMig is free software; you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation; either version 3 of the License, or
++// (at your option) any later version.
++//
++// BigMig is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++// AXI-3 to AXI4-Lite adapter for the HPS h2f master (hand-rolled: Qsys needs Quartus 20.1)
++
++`default_nettype none
++
++module h2f_axi3_to_lite #(
++	parameter integer ID_WIDTH        = 12,   // h2f master ID width
++	parameter integer H2F_ADDR_WIDTH  = 30,   // h2f fabric address (1 GB window @ base 0)
++	parameter integer LITE_ADDR_WIDTH = 25,   // axi_seam_slave window (32 MB, offset only)
++	parameter integer DATA_WIDTH      = 32
++)(
++	input  wire                        aclk,
++	input  wire                        aresetn,
++
++	// ---- AXI-3 SLAVE side (connect to the hps2fpga h2f master) --------------------
++	input  wire [ID_WIDTH-1:0]         s_awid,
++	input  wire [H2F_ADDR_WIDTH-1:0]   s_awaddr,
++	input  wire [3:0]                  s_awlen,     // ignored (single beat)
++	input  wire [2:0]                  s_awsize,    // ignored
++	input  wire [1:0]                  s_awburst,   // ignored
++	input  wire [1:0]                  s_awlock,    // ignored
++	input  wire [3:0]                  s_awcache,   // ignored
++	input  wire [2:0]                  s_awprot,
++	input  wire                        s_awvalid,
++	output wire                        s_awready,
++
++	input  wire [ID_WIDTH-1:0]         s_wid,       // ignored
++	input  wire [DATA_WIDTH-1:0]       s_wdata,
++	input  wire [(DATA_WIDTH/8)-1:0]   s_wstrb,
++	input  wire                        s_wlast,     // ignored (single beat)
++	input  wire                        s_wvalid,
++	output wire                        s_wready,
++
++	output wire [ID_WIDTH-1:0]         s_bid,
++	output wire [1:0]                  s_bresp,
++	output wire                        s_bvalid,
++	input  wire                        s_bready,
++
++	input  wire [ID_WIDTH-1:0]         s_arid,
++	input  wire [H2F_ADDR_WIDTH-1:0]   s_araddr,
++	input  wire [3:0]                  s_arlen,     // ignored
++	input  wire [2:0]                  s_arsize,    // -> m_arsize
++	input  wire [1:0]                  s_arburst,   // ignored
++	input  wire [1:0]                  s_arlock,    // ignored
++	input  wire [3:0]                  s_arcache,   // ignored
++	input  wire [2:0]                  s_arprot,
++	input  wire                        s_arvalid,
++	output wire                        s_arready,
++
++	output wire [ID_WIDTH-1:0]         s_rid,
++	output wire [DATA_WIDTH-1:0]       s_rdata,
++	output wire [1:0]                  s_rresp,
++	output wire                        s_rlast,     // always 1 (single beat)
++	output wire                        s_rvalid,
++	input  wire                        s_rready,
++
++	// ---- AXI4-Lite MASTER side (connect to axi_seam_slave.s_axi) ------------------
++	output wire [LITE_ADDR_WIDTH-1:0]  m_awaddr,
++	output wire [2:0]                  m_awprot,
++	output wire                        m_awvalid,
++	input  wire                        m_awready,
++
++	output wire [DATA_WIDTH-1:0]       m_wdata,
++	output wire [(DATA_WIDTH/8)-1:0]   m_wstrb,
++	output wire                        m_wvalid,
++	input  wire                        m_wready,
++
++	input  wire [1:0]                  m_bresp,
++	input  wire                        m_bvalid,
++	output wire                        m_bready,
++
++	output wire [LITE_ADDR_WIDTH-1:0]  m_araddr,
++	output wire [2:0]                  m_arsize,    // access size, for the chip-RAM window
++	output wire [2:0]                  m_arprot,
++	output wire                        m_arvalid,
++	input  wire                        m_arready,
++
++	input  wire [DATA_WIDTH-1:0]       m_rdata,
++	input  wire [1:0]                  m_rresp,
++	input  wire                        m_rvalid,
++	output wire                        m_rready
++);
++	// ---- write address / data: straight pass-through -----------------------------
++	assign m_awaddr  = s_awaddr[LITE_ADDR_WIDTH-1:0];   // low bits: slave @ base 0
++	assign m_awprot  = s_awprot;
++	assign m_awvalid = s_awvalid;
++	assign s_awready = m_awready;
++
++	assign m_wdata   = s_wdata;
++	assign m_wstrb   = s_wstrb;
++	assign m_wvalid  = s_wvalid;
++	assign s_wready  = m_wready;
++
++	// ---- read address: straight pass-through -------------------------------------
++	assign m_araddr  = s_araddr[LITE_ADDR_WIDTH-1:0];
++	assign m_arsize  = s_arsize;
++	assign m_arprot  = s_arprot;
++	assign m_arvalid = s_arvalid;
++	assign s_arready = m_arready;
++
++	// ---- ID reflection (single-outstanding: one AWID and one ARID in flight) -----
++	reg [ID_WIDTH-1:0] awid_q;
++	reg [ID_WIDTH-1:0] arid_q;
++	always @(posedge aclk or negedge aresetn) begin
++		if (!aresetn) begin
++			awid_q <= {ID_WIDTH{1'b0}};
++			arid_q <= {ID_WIDTH{1'b0}};
++		end else begin
++			if (s_awvalid & s_awready) awid_q <= s_awid;   // capture at AW handshake
++			if (s_arvalid & s_arready) arid_q <= s_arid;   // capture at AR handshake
++		end
++	end
++
++	// ---- write response: Lite B + reflected BID ----------------------------------
++	assign s_bid     = awid_q;
++	assign s_bresp   = m_bresp;
++	assign s_bvalid  = m_bvalid;
++	assign m_bready  = s_bready;
++
++	// ---- read response: Lite R + reflected RID, RLAST=1 (single beat) -------------
++	assign s_rid     = arid_q;
++	assign s_rdata   = m_rdata;
++	assign s_rresp   = m_rresp;
++	assign s_rlast   = 1'b1;
++	assign s_rvalid  = m_rvalid;
++	assign m_rready  = s_rready;
++
++endmodule
++
++`default_nettype wire
+diff --git a/sys/osd.v b/sys/osd.v
+index 724ab95..185a736 100644
+--- a/sys/osd.v
++++ b/sys/osd.v
+@@ -21,7 +21,7 @@ module osd
+ 	output reg    osd_status
+ );
+ 
+-parameter  OSD_COLOR    =  3'd4;
++parameter  OSD_COLOR    =  3'b001;
+ 
+ localparam OSD_WIDTH    = 12'd256;
+ localparam OSD_HEIGHT   = 12'd64;
+diff --git a/sys/sys_top.v b/sys/sys_top.v
+index ef8b11c..0ff8fda 100644
+--- a/sys/sys_top.v
++++ b/sys/sys_top.v
+@@ -231,7 +231,10 @@ end
+ 
+ // gp_in[31] = 0 - quick flag that FPGA is initialized (HPS reads 1 when FPGA is not in user mode)
+ //                 used to avoid lockups while JTAG loading
+-wire [31:0] gp_in = {1'b0, btn_user | btn[1], btn_osd | btn[0], io_dig, 7'd0, ~HDMI_TX_INT, io_ver, io_ack, io_wide, io_dout | io_dout_sys};
++wire [6:0] core_sideband;
++wire vga_osd_menu, hdmi_osd_menu;
++wire [31:0] gp_in = {1'b0, btn_user | btn[1], btn_osd | btn[0], io_dig, core_sideband,
++                     ~HDMI_TX_INT, io_ver, io_ack, io_wide, io_dout | io_dout_sys};
+ wire [31:0] gp_out;
+ 
+ wire  [1:0] io_ver = 1; // 0 - obsolete. 1 - optimized HPS I/O. 2,3 - reserved for future.
+@@ -570,7 +573,64 @@ cyclonev_hps_interface_peripheral_uart uart
+ 	.txd(uart_txd)
+ );
+ 
++`ifdef N70_HYBRID
++wire        hyb_axi_clk, hyb_axi_rstn, hyb_irq, hyb_fiq;
++
++wire [11:0] hps_h2f_awid;
++wire [29:0] hps_h2f_awaddr;
++wire  [3:0] hps_h2f_awlen;
++wire  [2:0] hps_h2f_awsize;
++wire  [1:0] hps_h2f_awburst;
++wire  [1:0] hps_h2f_awlock;
++wire  [3:0] hps_h2f_awcache;
++wire  [2:0] hps_h2f_awprot;
++wire        hps_h2f_awvalid;
++wire        hps_h2f_awready;
++wire [11:0] hps_h2f_wid;
++wire [31:0] hps_h2f_wdata;
++wire  [3:0] hps_h2f_wstrb;
++wire        hps_h2f_wlast;
++wire        hps_h2f_wvalid;
++wire        hps_h2f_wready;
++wire [11:0] hps_h2f_bid;
++wire  [1:0] hps_h2f_bresp;
++wire        hps_h2f_bvalid;
++wire        hps_h2f_bready;
++wire [11:0] hps_h2f_arid;
++wire [29:0] hps_h2f_araddr;
++wire  [3:0] hps_h2f_arlen;
++wire  [2:0] hps_h2f_arsize;
++wire  [1:0] hps_h2f_arburst;
++wire  [1:0] hps_h2f_arlock;
++wire  [3:0] hps_h2f_arcache;
++wire  [2:0] hps_h2f_arprot;
++wire        hps_h2f_arvalid;
++wire        hps_h2f_arready;
++wire [11:0] hps_h2f_rid;
++wire [31:0] hps_h2f_rdata;
++wire  [1:0] hps_h2f_rresp;
++wire        hps_h2f_rlast;
++wire        hps_h2f_rvalid;
++wire        hps_h2f_rready;
++
++wire [29:0] hyb_awaddr;
++wire        hyb_awvalid, hyb_awready;
++wire [31:0] hyb_wdata;
++wire  [3:0] hyb_wstrb;
++wire        hyb_wvalid, hyb_wready;
++wire  [1:0] hyb_bresp;
++wire        hyb_bvalid, hyb_bready;
++wire [29:0] hyb_araddr;
++wire  [2:0] hyb_arsize;
++wire        hyb_arvalid, hyb_arready;
++wire [31:0] hyb_rdata;
++wire  [1:0] hyb_rresp;
++wire        hyb_rvalid, hyb_rready;
++
++wire [63:0] f2h_irq = {60'd0, hyb_fiq, hyb_irq, video_sync, HDMI_TX_VS};
++`else
+ wire [63:0] f2h_irq = {video_sync,HDMI_TX_VS};
++`endif
+ cyclonev_hps_interface_interrupts interrupts
+ (
+ 	.irq(f2h_irq)
+@@ -600,6 +660,13 @@ end
+ 
+ wire reset;
+ wire clk_100m;
++`ifdef N70_HYBRID
++// This FPGA manager register is readable even when the AXI bridge is unsafe.
++wire [2:0] hyb_status;
++assign core_sideband = !reset && hyb_axi_rstn ? {4'b1011, hyb_status} : 7'd0;
++`else
++assign core_sideband = 7'd0;
++`endif
+ 
+ sysmem_lite sysmem
+ (
+@@ -647,7 +714,113 @@ sysmem_lite sysmem
+ 	.vbuf_readdata(vbuf_readdata),
+ 	.vbuf_readdatavalid(vbuf_readdatavalid),
+ 	.vbuf_read(vbuf_read)
++`ifdef N70_HYBRID
++	,
++	.h2f_axi_clk(hyb_axi_clk),
++	.h2f_awid(hps_h2f_awid),
++	.h2f_awaddr(hps_h2f_awaddr),
++	.h2f_awlen(hps_h2f_awlen),
++	.h2f_awsize(hps_h2f_awsize),
++	.h2f_awburst(hps_h2f_awburst),
++	.h2f_awlock(hps_h2f_awlock),
++	.h2f_awcache(hps_h2f_awcache),
++	.h2f_awprot(hps_h2f_awprot),
++	.h2f_awvalid(hps_h2f_awvalid),
++	.h2f_awready(hps_h2f_awready),
++	.h2f_wid(hps_h2f_wid),
++	.h2f_wdata(hps_h2f_wdata),
++	.h2f_wstrb(hps_h2f_wstrb),
++	.h2f_wlast(hps_h2f_wlast),
++	.h2f_wvalid(hps_h2f_wvalid),
++	.h2f_wready(hps_h2f_wready),
++	.h2f_bid(hps_h2f_bid),
++	.h2f_bresp(hps_h2f_bresp),
++	.h2f_bvalid(hps_h2f_bvalid),
++	.h2f_bready(hps_h2f_bready),
++	.h2f_arid(hps_h2f_arid),
++	.h2f_araddr(hps_h2f_araddr),
++	.h2f_arlen(hps_h2f_arlen),
++	.h2f_arsize(hps_h2f_arsize),
++	.h2f_arburst(hps_h2f_arburst),
++	.h2f_arlock(hps_h2f_arlock),
++	.h2f_arcache(hps_h2f_arcache),
++	.h2f_arprot(hps_h2f_arprot),
++	.h2f_arvalid(hps_h2f_arvalid),
++	.h2f_arready(hps_h2f_arready),
++	.h2f_rid(hps_h2f_rid),
++	.h2f_rdata(hps_h2f_rdata),
++	.h2f_rresp(hps_h2f_rresp),
++	.h2f_rlast(hps_h2f_rlast),
++	.h2f_rvalid(hps_h2f_rvalid),
++	.h2f_rready(hps_h2f_rready)
++`endif
+ );
++`ifdef N70_HYBRID
++
++h2f_axi3_to_lite #(.ID_WIDTH(12), .H2F_ADDR_WIDTH(30), .LITE_ADDR_WIDTH(30), .DATA_WIDTH(32)) h2f_lite
++(
++	.aclk(hyb_axi_clk),
++	.aresetn(hyb_axi_rstn),
++
++	.s_awid(hps_h2f_awid),
++	.s_awaddr(hps_h2f_awaddr),
++	.s_awlen(hps_h2f_awlen),
++	.s_awsize(hps_h2f_awsize),
++	.s_awburst(hps_h2f_awburst),
++	.s_awlock(hps_h2f_awlock),
++	.s_awcache(hps_h2f_awcache),
++	.s_awprot(hps_h2f_awprot),
++	.s_awvalid(hps_h2f_awvalid),
++	.s_awready(hps_h2f_awready),
++	.s_wid(hps_h2f_wid),
++	.s_wdata(hps_h2f_wdata),
++	.s_wstrb(hps_h2f_wstrb),
++	.s_wlast(hps_h2f_wlast),
++	.s_wvalid(hps_h2f_wvalid),
++	.s_wready(hps_h2f_wready),
++	.s_bid(hps_h2f_bid),
++	.s_bresp(hps_h2f_bresp),
++	.s_bvalid(hps_h2f_bvalid),
++	.s_bready(hps_h2f_bready),
++	.s_arid(hps_h2f_arid),
++	.s_araddr(hps_h2f_araddr),
++	.s_arlen(hps_h2f_arlen),
++	.s_arsize(hps_h2f_arsize),
++	.s_arburst(hps_h2f_arburst),
++	.s_arlock(hps_h2f_arlock),
++	.s_arcache(hps_h2f_arcache),
++	.s_arprot(hps_h2f_arprot),
++	.s_arvalid(hps_h2f_arvalid),
++	.s_arready(hps_h2f_arready),
++	.s_rid(hps_h2f_rid),
++	.s_rdata(hps_h2f_rdata),
++	.s_rresp(hps_h2f_rresp),
++	.s_rlast(hps_h2f_rlast),
++	.s_rvalid(hps_h2f_rvalid),
++	.s_rready(hps_h2f_rready),
++
++	.m_awaddr(hyb_awaddr),
++	.m_awprot(),
++	.m_awvalid(hyb_awvalid),
++	.m_awready(hyb_awready),
++	.m_wdata(hyb_wdata),
++	.m_wstrb(hyb_wstrb),
++	.m_wvalid(hyb_wvalid),
++	.m_wready(hyb_wready),
++	.m_bresp(hyb_bresp),
++	.m_bvalid(hyb_bvalid),
++	.m_bready(hyb_bready),
++	.m_araddr(hyb_araddr),
++	.m_arsize(hyb_arsize),
++	.m_arprot(),
++	.m_arvalid(hyb_arvalid),
++	.m_arready(hyb_arready),
++	.m_rdata(hyb_rdata),
++	.m_rresp(hyb_rresp),
++	.m_rvalid(hyb_rvalid),
++	.m_rready(hyb_rready)
++);
++`endif
+ 
+ wire [28:0] ram2_address;
+ wire  [7:0] ram2_burstcount;
+@@ -1187,6 +1360,7 @@ cyclonev_hps_interface_peripheral_i2c hdmi_i2c
+ 		.io_osd(io_osd_hdmi),
+ 		.io_strobe(io_strobe),
+ 		.io_din(io_din),
++		.osd_status(hdmi_osd_menu),
+ 
+ 		.clk_video(clk_hdmi),
+ 		.din(hdmi_data_mask),
+@@ -1400,6 +1574,18 @@ scanlines #(0) VGA_scanlines
+ 
+ wire [23:0] vga_data_osd;
+ wire        vga_vs_osd, vga_hs_osd, vga_de_osd;
++// VGA_DE covers only the phone's picture (176x208), which is what the scaler takes. The analog OSD gets the whole
++// 320x240 raster, so it has the size and place it has on other cores. Direct Video shares this instance and keeps
++// the picture's own DE. The three flip-flops are VGA_scanlines' delay.
++wire de_full;
++reg  [2:0] de_full_d;
++always @(posedge clk_vid) de_full_d <= {de_full_d[1:0], de_full};
++`ifdef MISTER_DEBUG_NOHDMI
++wire vga_osd_de = de_full_d[2];
++assign hdmi_osd_menu = 1'b0;
++`else
++wire vga_osd_de = direct_video ? vga_de_sl : de_full_d[2];
++`endif
+ osd vga_osd
+ (
+ 	.clk_sys(clk_sys),
+@@ -1407,13 +1593,13 @@ osd vga_osd
+ 	.io_osd(io_osd_vga),
+ 	.io_strobe(io_strobe),
+ 	.io_din(io_din),
+-	.osd_status(osd_status),
++	.osd_status(vga_osd_menu),
+ 
+ 	.clk_video(clk_vid),
+ 	.din(vga_data_sl),
+ 	.hs_in(vga_hs_sl),
+ 	.vs_in(vga_vs_sl),
+-	.de_in(vga_de_sl),
++	.de_in(vga_osd_de),
+ 
+ 	.dout(vga_data_osd),
+ 	.hs_out(vga_hs_osd),
+@@ -1871,7 +2057,7 @@ emu emu
+ `endif
+ 
+ 	.BUTTONS(btn),
+-	.OSD_STATUS(osd_status),
++	.OSD_STATUS(vga_osd_menu | hdmi_osd_menu),
+ 
+ 	.SD_SCK(SD_CLK),
+ 	.SD_MOSI(SD_MOSI),
+@@ -1888,6 +2074,33 @@ emu emu
+ 
+ 	.USER_OUT(user_out),
+ 	.USER_IN(user_in)
++`ifdef N70_HYBRID
++	,
++	.HYB_AXI_CLK(hyb_axi_clk),
++	.HYB_AXI_RSTN(hyb_axi_rstn),
++	.HYB_IRQ(hyb_irq),
++	.HYB_FIQ(hyb_fiq),
++	.HYB_STATUS(hyb_status),
++	.HYB_VGA_DE_FULL(de_full),
++	.HYB_AXI_AWADDR(hyb_awaddr),
++	.HYB_AXI_AWVALID(hyb_awvalid),
++	.HYB_AXI_AWREADY(hyb_awready),
++	.HYB_AXI_WDATA(hyb_wdata),
++	.HYB_AXI_WSTRB(hyb_wstrb),
++	.HYB_AXI_WVALID(hyb_wvalid),
++	.HYB_AXI_WREADY(hyb_wready),
++	.HYB_AXI_BRESP(hyb_bresp),
++	.HYB_AXI_BVALID(hyb_bvalid),
++	.HYB_AXI_BREADY(hyb_bready),
++	.HYB_AXI_ARADDR(hyb_araddr),
++	.HYB_AXI_ARSIZE(hyb_arsize),
++	.HYB_AXI_ARVALID(hyb_arvalid),
++	.HYB_AXI_ARREADY(hyb_arready),
++	.HYB_AXI_RDATA(hyb_rdata),
++	.HYB_AXI_RRESP(hyb_rresp),
++	.HYB_AXI_RVALID(hyb_rvalid),
++	.HYB_AXI_RREADY(hyb_rready)
++`endif
+ );
+ 
+ endmodule
+diff --git a/sys/sysmem.sv b/sys/sysmem.sv
+index 8c17e86..cc455c3 100644
+--- a/sys/sysmem.sv
++++ b/sys/sysmem.sv
+@@ -40,6 +40,46 @@ module sysmem_lite
+ 	input  [127:0] vbuf_writedata,
+ 	input   [15:0] vbuf_byteenable,
+ 	input          vbuf_write
++`ifdef N70_HYBRID
++	,
++	input          h2f_axi_clk,
++	output  [11:0] h2f_awid,
++	output  [29:0] h2f_awaddr,
++	output   [3:0] h2f_awlen,
++	output   [2:0] h2f_awsize,
++	output   [1:0] h2f_awburst,
++	output   [1:0] h2f_awlock,
++	output   [3:0] h2f_awcache,
++	output   [2:0] h2f_awprot,
++	output         h2f_awvalid,
++	input          h2f_awready,
++	output  [11:0] h2f_wid,
++	output  [31:0] h2f_wdata,
++	output   [3:0] h2f_wstrb,
++	output         h2f_wlast,
++	output         h2f_wvalid,
++	input          h2f_wready,
++	input   [11:0] h2f_bid,
++	input    [1:0] h2f_bresp,
++	input          h2f_bvalid,
++	output         h2f_bready,
++	output  [11:0] h2f_arid,
++	output  [29:0] h2f_araddr,
++	output   [3:0] h2f_arlen,
++	output   [2:0] h2f_arsize,
++	output   [1:0] h2f_arburst,
++	output   [1:0] h2f_arlock,
++	output   [3:0] h2f_arcache,
++	output   [2:0] h2f_arprot,
++	output         h2f_arvalid,
++	input          h2f_arready,
++	input   [11:0] h2f_rid,
++	input   [31:0] h2f_rdata,
++	input    [1:0] h2f_rresp,
++	input          h2f_rlast,
++	input          h2f_rvalid,
++	output         h2f_rready
++`endif
+ );
+ 
+ assign reset_out = ~init_reset_n | ~hps_h2f_reset_n | reset_core_req;
+@@ -220,6 +260,45 @@ sysmem_HPS_fpga_interfaces fpga_interfaces (
+ 	.f2h_sdram2_WRITEDATA     (f2h_ram2_writedata),
+ 	.f2h_sdram2_BYTEENABLE    (f2h_ram2_byteenable),
+ 	.f2h_sdram2_WRITE         (f2h_ram2_write)
++`ifdef N70_HYBRID
++	,.h2f_axi_clk             (h2f_axi_clk),
++	.h2f_awid                 (h2f_awid),
++	.h2f_awaddr               (h2f_awaddr),
++	.h2f_awlen                (h2f_awlen),
++	.h2f_awsize               (h2f_awsize),
++	.h2f_awburst              (h2f_awburst),
++	.h2f_awlock               (h2f_awlock),
++	.h2f_awcache              (h2f_awcache),
++	.h2f_awprot               (h2f_awprot),
++	.h2f_awvalid              (h2f_awvalid),
++	.h2f_awready              (h2f_awready),
++	.h2f_wid                  (h2f_wid),
++	.h2f_wdata                (h2f_wdata),
++	.h2f_wstrb                (h2f_wstrb),
++	.h2f_wlast                (h2f_wlast),
++	.h2f_wvalid               (h2f_wvalid),
++	.h2f_wready               (h2f_wready),
++	.h2f_bid                  (h2f_bid),
++	.h2f_bresp                (h2f_bresp),
++	.h2f_bvalid               (h2f_bvalid),
++	.h2f_bready               (h2f_bready),
++	.h2f_arid                 (h2f_arid),
++	.h2f_araddr               (h2f_araddr),
++	.h2f_arlen                (h2f_arlen),
++	.h2f_arsize               (h2f_arsize),
++	.h2f_arburst              (h2f_arburst),
++	.h2f_arlock               (h2f_arlock),
++	.h2f_arcache              (h2f_arcache),
++	.h2f_arprot               (h2f_arprot),
++	.h2f_arvalid              (h2f_arvalid),
++	.h2f_arready              (h2f_arready),
++	.h2f_rid                  (h2f_rid),
++	.h2f_rdata                (h2f_rdata),
++	.h2f_rresp                (h2f_rresp),
++	.h2f_rlast                (h2f_rlast),
++	.h2f_rvalid               (h2f_rvalid),
++	.h2f_rready               (h2f_rready)
++`endif
+ );
+ 
+ wire hps_h2f_reset_n;
+@@ -293,6 +372,45 @@ module sysmem_HPS_fpga_interfaces
+ 
+ 	// f2h_sdram2_clock
+ 	,input wire [1 - 1 : 0 ] f2h_sdram2_clk
++`ifdef N70_HYBRID
++	,input  wire [1  - 1 : 0 ] h2f_axi_clk
++	,output wire [12 - 1 : 0 ] h2f_awid
++	,output wire [30 - 1 : 0 ] h2f_awaddr
++	,output wire [4  - 1 : 0 ] h2f_awlen
++	,output wire [3  - 1 : 0 ] h2f_awsize
++	,output wire [2  - 1 : 0 ] h2f_awburst
++	,output wire [2  - 1 : 0 ] h2f_awlock
++	,output wire [4  - 1 : 0 ] h2f_awcache
++	,output wire [3  - 1 : 0 ] h2f_awprot
++	,output wire [1  - 1 : 0 ] h2f_awvalid
++	,input  wire [1  - 1 : 0 ] h2f_awready
++	,output wire [12 - 1 : 0 ] h2f_wid
++	,output wire [32 - 1 : 0 ] h2f_wdata
++	,output wire [4  - 1 : 0 ] h2f_wstrb
++	,output wire [1  - 1 : 0 ] h2f_wlast
++	,output wire [1  - 1 : 0 ] h2f_wvalid
++	,input  wire [1  - 1 : 0 ] h2f_wready
++	,input  wire [12 - 1 : 0 ] h2f_bid
++	,input  wire [2  - 1 : 0 ] h2f_bresp
++	,input  wire [1  - 1 : 0 ] h2f_bvalid
++	,output wire [1  - 1 : 0 ] h2f_bready
++	,output wire [12 - 1 : 0 ] h2f_arid
++	,output wire [30 - 1 : 0 ] h2f_araddr
++	,output wire [4  - 1 : 0 ] h2f_arlen
++	,output wire [3  - 1 : 0 ] h2f_arsize
++	,output wire [2  - 1 : 0 ] h2f_arburst
++	,output wire [2  - 1 : 0 ] h2f_arlock
++	,output wire [4  - 1 : 0 ] h2f_arcache
++	,output wire [3  - 1 : 0 ] h2f_arprot
++	,output wire [1  - 1 : 0 ] h2f_arvalid
++	,input  wire [1  - 1 : 0 ] h2f_arready
++	,input  wire [12 - 1 : 0 ] h2f_rid
++	,input  wire [32 - 1 : 0 ] h2f_rdata
++	,input  wire [2  - 1 : 0 ] h2f_rresp
++	,input  wire [1  - 1 : 0 ] h2f_rlast
++	,input  wire [1  - 1 : 0 ] h2f_rvalid
++	,output wire [1  - 1 : 0 ] h2f_rready
++`endif
+ );
+ 
+ 
+@@ -395,11 +513,29 @@ cyclonev_hps_interface_fpga2hps fpga2hps(
+ );
+ 
+ 
++`ifdef N70_HYBRID
++cyclonev_hps_interface_hps2fpga hps2fpga(
++  .port_size_config({ 2'b00 })
++ ,.clk     ( h2f_axi_clk )
++ ,.awid    ( h2f_awid   ) ,.awaddr ( h2f_awaddr ) ,.awlen  ( h2f_awlen  ) ,.awsize ( h2f_awsize )
++ ,.awburst ( h2f_awburst) ,.awlock ( h2f_awlock ) ,.awcache( h2f_awcache) ,.awprot ( h2f_awprot )
++ ,.awvalid ( h2f_awvalid) ,.awready( h2f_awready)
++ ,.wid     ( h2f_wid    ) ,.wdata  ( h2f_wdata  ) ,.wstrb  ( h2f_wstrb  )
++ ,.wlast   ( h2f_wlast  ) ,.wvalid ( h2f_wvalid ) ,.wready ( h2f_wready )
++ ,.bid     ( h2f_bid    ) ,.bresp  ( h2f_bresp  ) ,.bvalid ( h2f_bvalid ) ,.bready ( h2f_bready )
++ ,.arid    ( h2f_arid   ) ,.araddr ( h2f_araddr ) ,.arlen  ( h2f_arlen  ) ,.arsize ( h2f_arsize )
++ ,.arburst ( h2f_arburst) ,.arlock ( h2f_arlock ) ,.arcache( h2f_arcache) ,.arprot ( h2f_arprot )
++ ,.arvalid ( h2f_arvalid) ,.arready( h2f_arready)
++ ,.rid     ( h2f_rid    ) ,.rdata  ( h2f_rdata  ) ,.rresp  ( h2f_rresp  )
++ ,.rlast   ( h2f_rlast  ) ,.rvalid ( h2f_rvalid ) ,.rready ( h2f_rready )
++);
++`else
+ cyclonev_hps_interface_hps2fpga hps2fpga(
+  .port_size_config({
+     2'b11 // 1:0
+   })
+ );
++`endif
+ 
+ 
+ cyclonev_hps_interface_fpga2sdram f2sdram(

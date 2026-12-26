@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.rbf binary
+*.png binary
+
+# The committed SD card files: as built on every checkout, and left out of the source archive
+releases/** -text export-ignore

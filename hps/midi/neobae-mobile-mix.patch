@@ -1,0 +1,226 @@
+--- a/neobae/src/BAE_Source/Common/GenPriv.h
++++ b/neobae/src/BAE_Source/Common/GenPriv.h
+@@ -247,7 +247,7 @@
+ //
+ // the amount of time in microseconds that
+ // passes when calling ProcessSampleFrame
+-#if 1
++#if !defined(BAE_N70_MIX)
+     #define BUFFER_SLICE_TIME           11610
+ #else
+     #define BUFFER_SLICE_TIME           10000
+@@ -785,6 +785,10 @@
+ 
+     int16_t              effectsVolume;                  // volume multiplier of all effects
+     int32_t             scaleBackAmount;
++    int32_t             mobileDlsGain;
++    int32_t             *wideOutput;
++    void                (*mobileDlsDry)(int32_t *, uint32_t, void *);
++    void                *mobileDlsContext;
+     int32_t             outputGainPct;          // user-set output gain percent (100 = normal, >100 = overdrive)
+     XFIXED              songNormalizeGain;      // final-mix normalize scale (XFIXED_1 = unity, may boost)
+     int16_t              routeBus;
+--- a/neobae/src/BAE_Source/Common/X_Formats.h
++++ b/neobae/src/BAE_Source/Common/X_Formats.h
+@@ -301,7 +301,7 @@
+     int16_t           mixLevel;
+     unsigned char       flags1;                         // see XBF for flags1
+     char                noteDecay;
+-    char                defaultPercusionProgram;        // yes, I wanted signed!
++    int8_t              defaultPercusionProgram;        // -1 selects the GM drum kit on every host
+     unsigned char       flags2;                         // see XBF for flags2
+     int16_t           remapCount;
+     char                remaps;                         // Remap variable
+--- a/neobae/src/BAE_Source/Common/GenSynth.c
++++ b/neobae/src/BAE_Source/Common/GenSynth.c
+@@ -4273,6 +4273,14 @@
+             }
+         }
+ 
++        if (pMixer->wideOutput)
++        {
++            uint32_t count = pMixer->One_Loop * (pMixer->generateStereoOutput ? 2 : 1);
++            for (uint32_t i = 0; i < count; ++i)
++                pMixer->wideOutput[i] = pMixer->songBufferDry[i] >> (OUTPUT_SCALAR - 8);
++            return;
++        }
++
+         PV_ApplyOutputLimiter(pMixer);
+ 
+         // mix down to final output stage for output to speaker
+--- a/neobae/src/BAE_Source/Common/NeoBAE.c
++++ b/neobae/src/BAE_Source/Common/NeoBAE.c
+@@ -4822,6 +4822,25 @@
+ #endif
+ }
+ 
++/* The N70 helper owns the isolated dry-stream dynamics and final mix. */
++void BAEMixer_SetMobileDLSMix(BAEMixer mixer, int32_t gain,
++                             void (*process)(int32_t *, uint32_t, void *), void *context)
++{
++    mixer->pMixer->mobileDlsGain = gain;
++    mixer->pMixer->mobileDlsDry = process;
++    mixer->pMixer->mobileDlsContext = context;
++}
++
++void BAEMixer_RenderWide(BAEMixer mixer, int32_t *buffer, int32_t frames)
++{
++    GM_Mixer *native = mixer->pMixer;
++    native->wideOutput = buffer;
++    uint32_t count = (uint32_t)frames * (native->generateStereoOutput ? 2 : 1);
++    memset(buffer, 0, count * sizeof(*buffer));
++    BAE_BuildMixerSlice(native, buffer, (int32_t)(count * sizeof(*buffer)), frames);
++    native->wideOutput = NULL;
++}
++
+ BAEResult BAEMixer_LoadDLSBank(BAEMixer mixer, const char* filePath)
+ {
+     BAEResult err;
+--- a/neobae/src/BAE_Source/Common/GenDLS_MobileBAE.c
++++ b/neobae/src/BAE_Source/Common/GenDLS_MobileBAE.c
+@@ -517,7 +517,7 @@
+ }
+ 
+ static void dls_env_release(DLS_Envelope* env, int32_t durationMicros) {
+-    if (!env->finished && env->stage != DLS_ENV_SHUTDOWN) {
++    if (!env->finished && env->stage != DLS_ENV_RELEASE && env->stage != DLS_ENV_SHUTDOWN) {
+         env->activeReleaseMicros = dls_clamp(durationMicros, 0, 40000000);
+         env->activeReleaseMultiplier = dls_eg1_multiplier(env->activeReleaseMicros);
+         env->tickIndex = env->eg1 ? 0 : (int32_t)(((int64_t)(DLS_EG2_FULL - env->current) * env->activeReleaseMicros) >> 16);
+@@ -2866,7 +2866,7 @@
+         channelState->bankMsb = (ch == 9) ? 120 : 121;
+         channelState->bankLsb = 0;
+         channelState->program = 0;
+-        dls_channel_reset_controllers(channelState, synth->useQuirks);
++        dls_channel_reset_controllers(channelState, synth->useQuirks && !pSong->pMixer->mobileDlsGain);
+         channelState->selectedInstrument = NULL;
+         channelState->selectedBankSelector = 0;
+         channelState->programSelected = false;
+@@ -3675,7 +3675,7 @@
+  *           (includes RPN2 coarse tune under pure compat). */
+ static void dls_voice_init(DLS_Voice* v, int32_t channel, int32_t midiKey, int32_t pitchKey,
+                            int32_t velocity, DLS_Region* region, DLS_Wave* wave,
+-                           DLS_ChannelState* ch, int32_t sampleRate) {
++                           DLS_ChannelState* ch, int32_t sampleRate, const GM_Mixer* mixer) {
+     /* A pool slot may be recycled directly from a killed/active voice.  Reset
+        every transient (especially rampInitialized, prior gain targets, filter
+        history, and control counters) so no previous note can impose a false
+@@ -3835,14 +3835,20 @@
+         } else if (gainAttenuation != 0) {
+             gainQ16 = DLS_FP_MUL(gainQ16, dls_exp10_q16(gainAttenuation / 20));
+         }
++        if (mixer->mobileDlsGain)
++            gainQ16 = DLS_FP_MUL(gainQ16, mixer->mobileDlsGain);
+         gainQ16 = DLS_FP_MUL(gainQ16, env1);
+ 
+         panOffset = dls_clamp(panOffset, -0x10000, 0x10000);
+         /* DLS1 / quirks / eggs: 50% pan table. Compat+DLS2 only: 50.8%. */
+         {
+             bool useDls1Pan = !dls_bank_use_dls2_defaults(v->parentBank);
+-            v->targetLeftGain = DLS_FP_MUL(gainQ16, dls_pan_scale_q16(-panOffset, useDls1Pan));
+-            v->targetRightGain = DLS_FP_MUL(gainQ16, dls_pan_scale_q16(panOffset, useDls1Pan));
++            if (mixer->mobileDlsGain && !mixer->generateStereoOutput) {
++                v->targetLeftGain = v->targetRightGain = gainQ16;
++            } else {
++                v->targetLeftGain = DLS_FP_MUL(gainQ16, dls_pan_scale_q16(-panOffset, useDls1Pan));
++                v->targetRightGain = DLS_FP_MUL(gainQ16, dls_pan_scale_q16(panOffset, useDls1Pan));
++            }
+         }
+ 
+         /* Channel CC91/93 → NeoBAE FX sends when the articulation graph left
+@@ -4277,7 +4283,7 @@
+ 
+             v = &synth->voices[voiceIdx];
+             dls_voice_init(v, channel, voiceNote, pitchKey, velocity, region, regionWave,
+-                           ch, synth->sampleRate);
++                           ch, synth->sampleRate, pSong->pMixer);
+             v->startSerial = synth->nextVoiceSerial++;
+             v->noteInstanceId = noteInstance;
+             dls_voice_link_phase(synth, v, voiceIdx);
+@@ -4479,7 +4485,7 @@
+         /* MobileBAE/eggs: only the internal reset sentinel 127. */
+         if (dls_synth_quirks(synth) || dls_synth_eggs_compat_voice_mgmt(synth)) {
+             if (resetVal == 127) {
+-                dls_channel_reset_controllers(ch, dls_synth_quirks(synth));
++                dls_channel_reset_controllers(ch, dls_synth_quirks(synth) && !pSong->pMixer->mobileDlsGain);
+                 dls_invalidate_channel_voices(synth, dls_channel_index(channel));
+             }
+         } else if (resetVal == 0) {
+@@ -4665,8 +4671,17 @@
+ void GM_DLS_RenderAudioSlice(GM_Song* pSong, int32_t* pBuffer, int32_t* pReverbBuffer, int32_t* pChorusBuffer, uint32_t frames) {
+     if (!pSong || !pSong->pMixer || !pSong->pMixer->pDLSSynth) return;
+     DLS_Synth* synth = (DLS_Synth*)pSong->pMixer->pDLSSynth;
+-    int32_t voiceLimit = DLS_MAX_VOICE_POOL;
+-    int scalar_modifier = -2;
++    /* Note events are dispatched after the render block. Its active set
++     * can only shrink while samples are generated, so collect it once. */
++    uint16_t activeVoices[DLS_MAX_VOICE_POOL];
++    unsigned activeCount = 0;
++    for (unsigned i = 0; i < DLS_MAX_VOICE_POOL; ++i) {
++        if (synth->voices[i].active)
++            activeVoices[activeCount++] = (uint16_t)i;
++    }
++    const GM_Mixer* mixer = pSong->pMixer;
++    /* The MobileBAE bus has its own dynamics and uses the full voice scale. */
++    int scalar_modifier = mixer->mobileDlsGain ? 0 : -2;
+     const int dlsGainFactor = 5;
+     bool stereoOut = pSong->pMixer->generateStereoOutput ? TRUE : FALSE;
+     /* Main bank and XMF overlay can have independent balance scales. */
+@@ -4681,8 +4696,8 @@
+         int64_t revOut = 0;
+         int64_t choOut = 0;
+         
+-        for (int i = 0; i < voiceLimit; i++) {
+-            DLS_Voice* v = &synth->voices[i];
++        for (unsigned i = 0; i < activeCount; ++i) {
++            DLS_Voice* v = &synth->voices[activeVoices[i]];
+             if (!v->active) continue;
+             
+             // Advance state
+@@ -4736,6 +4751,8 @@
+                 } else if (gainAttenuation != 0) {
+                     gainQ16 = DLS_FP_MUL(gainQ16, dls_exp10_q16(gainAttenuation / 20));
+                 }
++                if (mixer->mobileDlsGain)
++                    gainQ16 = DLS_FP_MUL(gainQ16, mixer->mobileDlsGain);
+                 gainQ16 = DLS_FP_MUL(gainQ16, env1);
+                 
+                 panOffset = dls_clamp(panOffset, -0x10000, 0x10000);
+@@ -4747,8 +4764,12 @@
+                 }
+                 {
+                     bool useDls1Pan = !dls_bank_use_dls2_defaults(v->parentBank);
+-                    v->targetLeftGain = DLS_FP_MUL(gainQ16, dls_pan_scale_q16(-panOffset, useDls1Pan));
+-                    v->targetRightGain = DLS_FP_MUL(gainQ16, dls_pan_scale_q16(panOffset, useDls1Pan));
++                    if (mixer->mobileDlsGain && !mixer->generateStereoOutput) {
++                        v->targetLeftGain = v->targetRightGain = gainQ16;
++                    } else {
++                        v->targetLeftGain = DLS_FP_MUL(gainQ16, dls_pan_scale_q16(-panOffset, useDls1Pan));
++                        v->targetRightGain = DLS_FP_MUL(gainQ16, dls_pan_scale_q16(panOffset, useDls1Pan));
++                    }
+                 }
+ 
+                 /* Channel CC91/93 → NeoBAE FX sends when articulator send is 0.
+@@ -4951,7 +4972,7 @@
+             mixedRight = mixedLeft;
+         }
+ 
+-        {
++        if (!mixer->mobileDlsGain) {
+             const int64_t limit = (int64_t)32767 << OUTPUT_SCALAR;
+             int64_t absLeft = mixedLeft < 0 ? -mixedLeft : mixedLeft;
+             int64_t absRight = mixedRight < 0 ? -mixedRight : mixedRight;
+@@ -4999,4 +5020,12 @@
+             pChorusBuffer[f] = (int32_t)(mixedChorus > INT32_MAX ? INT32_MAX : (mixedChorus < INT32_MIN ? INT32_MIN : mixedChorus));
+         }
+     }
+-}
++    if (mixer->mobileDlsDry) {
++        uint32_t samples = frames * (stereoOut ? 2 : 1);
++        for (uint32_t i = 0; i < samples; ++i)
++            pBuffer[i] >>= OUTPUT_SCALAR - 8;
++        mixer->mobileDlsDry(pBuffer, samples, mixer->mobileDlsContext);
++        for (uint32_t i = 0; i < samples; ++i)
++            pBuffer[i] *= 1 << (OUTPUT_SCALAR - 8);
++    }
++}
