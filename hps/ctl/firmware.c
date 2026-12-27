@@ -113,6 +113,7 @@ static int run_tool(void)                       // n70fw.py's exit code, -1 if i
 
 const char *firmware_ready(void)
 {
+    enter_folder();
     if (files_there())
         return NULL;
     if (!language_there() || access(FW_DIR "/RM84_51003301.C0", R_OK))

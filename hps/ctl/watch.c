@@ -267,6 +267,7 @@ static void show_state(uint32_t sideband)
     if (!g_w.fault && core_ready(0)) {
         if (mrd(ST(fatal))) {
             say("watch: emulation fault: the phone has stopped (" F_FAULT ")");
+            mwr(PL_FPGA_REGS_PA + N70C_VIBRA, 0);   // it may have left the gamepad shaking
             keep_fault_log();
             set_fault(sideband & PL_N70_GPI_BOOT_HOLD ?
                       "Phone didn't start.\nRestart phone to retry.\nLog: " F_FAULT :

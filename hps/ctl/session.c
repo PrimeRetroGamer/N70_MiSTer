@@ -179,6 +179,8 @@ static int load_wallet(void)
 {
     int damaged = 0;
 
+    if (replace_finish(F_WALLET))
+        return -1;
     ddr_fill(PL_WALLET_BASE, PL_WALLET_SIZE, 0);
     if (!access(F_WALLET, F_OK)) {
         if (file_size(F_WALLET) == PL_WALLET_SIZE) {
@@ -282,6 +284,7 @@ int cmd_boot(void)
     mkdir("/media/fat/saves", 0755);
     if (mkdir(SAVES, 0755) && errno != EEXIST)
         perror(SAVES);
+    enter_folder();
     // Never make a new flash over an unreadable one or one with changes still in its journal
     found = nand_recover(s.nand);
     if (found < 0) {
@@ -351,6 +354,8 @@ int cmd_stop(void)
         card = cmd_card(N70CARD_EJECT);
     rc = cpu1_recover();
     say("cpu1 %s (%s)", cpu1_state(), cpu1_error(rc));
+    if (core_ready(0))
+        mwr(PL_FPGA_REGS_PA + N70C_VIBRA, 0);   // nobody ends a vibration now
     // A parked phone is saved even if Linux did not get core 1 back: the next start loads over its DDR
     if (mrd(ST(state)) == N70ST_STATE_PARKED && mrd(ST(park_reason)) != N70ST_PARK_CORE_EXIT) {
         if (save_stopped()) {

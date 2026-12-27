@@ -42,6 +42,7 @@
 //   +0x74 BOOT      write to keep the screen black until the guest publishes its first frame (n70ctl, at boot);
 //                   read bit 0: still waiting for it
 //   +0x78 BACKLIGHT read/write: 0 display dimmed, 1-5 brightness slider positions (3 unchanged); others ignored
+//   +0x7C VIBRA     read/write: how strongly the phone vibrates, 0 to 0xFF; a boot, restart or device reset stops it
 //   +0x80..0x90 IH_LEVELS read/write: the levels of the interrupt sources the monitor models, IH1 then IH2 banks 0-3
 //   +0x94 IH_STATE  bit 0 the guest's IRQ, bit 1 its FIQ, bit 31 the device pages still clearing after a reset
 module n70_bridge
@@ -122,7 +123,8 @@ module n70_bridge
 	output reg [31:0] fb_base,
 	output reg        fb_ready,
 	output reg        boot_hold,
-	output reg  [2:0] backlight
+	output reg  [2:0] backlight,
+	output reg  [7:0] vibra
 );
 
 localparam [31:0] MAGIC = 32'h4E373043;   // "N70C"
@@ -132,7 +134,7 @@ localparam [5:0]   // the core registers, by word
 	R_IRQ = 6'h07, R_FB = 6'h08, R_FB_BASE = 6'h09, R_TIMER_ACK = 6'h0A, R_AUD_CTL = 6'h0B, R_AUD_STEP = 6'h0C,
 	R_AUD_WR = 6'h0D, R_AUD_RD = 6'h0E, R_AUD_UNDER = 6'h0F, R_OPTS = 6'h10, R_MIDI_CTL = 6'h11,
 	R_MIDI_WR = 6'h12, R_MIDI_RD = 6'h13, R_MIDI_UNDER = 6'h14, R_COPY_SOURCE = 6'h15, R_COPY_DEST = 6'h16,
-	R_COPY = 6'h17, R_FB_READING = 6'h18, R_FB_READY = 6'h1C, R_BOOT = 6'h1D, R_BACKLIGHT = 6'h1E,
+	R_COPY = 6'h17, R_FB_READING = 6'h18, R_FB_READY = 6'h1C, R_BOOT = 6'h1D, R_BACKLIGHT = 6'h1E, R_VIBRA = 6'h1F,
 	R_IH_LEVELS0 = 6'h20, R_IH_LEVELS1 = 6'h21, R_IH_LEVELS2 = 6'h22, R_IH_LEVELS3 = 6'h23,
 	R_IH_LEVELS4 = 6'h24, R_IH_STATE = 6'h25;
 
@@ -355,6 +357,7 @@ always @(posedge clk) begin
 		fb_base      <= 32'h30E00020;
 		boot_hold    <= 1'b1;
 		backlight    <= 3'd3;
+		vibra        <= 8'd0;
 		copy_src_q   <= 29'd0;
 		copy_dst_q   <= 29'd0;
 		restart_req  <= 1'b0;
@@ -398,6 +401,7 @@ always @(posedge clk) begin
 					boot_hold <= 1'b0;
 				end
 				R_BACKLIGHT: if (w_d <= 32'd5) backlight <= w_d[2:0];
+				R_VIBRA:    vibra <= w_d[7:0];
 				R_IH_LEVELS0: ih_sw[31:0]    <= w_d;
 				R_IH_LEVELS1: ih_sw[63:32]   <= w_d;
 				R_IH_LEVELS2: ih_sw[95:64]   <= w_d;
@@ -410,6 +414,7 @@ always @(posedge clk) begin
 			fb_ready  <= 1'b0;
 			boot_hold <= 1'b1;
 			backlight <= 3'd3;
+			vibra     <= 8'd0;
 		end
 	end
 end
@@ -438,6 +443,7 @@ always @* begin
 		R_FB_READING: reg_rdata = fb_reading_base;
 		R_BOOT:       reg_rdata = {31'd0, boot_hold};
 		R_BACKLIGHT:  reg_rdata = {29'd0, backlight};
+		R_VIBRA:      reg_rdata = {24'd0, vibra};
 		R_IH_LEVELS0: reg_rdata = ih_sw[31:0];
 		R_IH_LEVELS1: reg_rdata = ih_sw[63:32];
 		R_IH_LEVELS2: reg_rdata = ih_sw[95:64];

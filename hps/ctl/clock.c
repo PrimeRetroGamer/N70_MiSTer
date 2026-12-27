@@ -16,9 +16,10 @@ uint32_t clock_now(void)
 
 void clock_start(void)
 {
-    FILE *f = fopen(F_CLOCK, "r");
     long offset = 0;
 
+    replace_finish(F_CLOCK);
+    FILE *f = fopen(F_CLOCK, "r");
     if (f) {
         if (fscanf(f, "%ld", &offset) != 1)
             offset = 0;

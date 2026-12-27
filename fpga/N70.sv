@@ -65,6 +65,7 @@ localparam CONF_STR = {
 wire [127:0] status;
 wire [21:0] gamma_bus;
 wire [31:0] joystick_0;
+wire  [7:0] vibra;
 wire [10:0] ps2_key;
 
 hps_io #(.CONF_STR(CONF_STR)) hps_io
@@ -78,6 +79,7 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
 	.status(status),
 	.status_menumask(16'd0),
 	.joystick_0(joystick_0),
+	.joystick_0_rumble({2{vibra}}),         // the phone has one motor, a gamepad two
 	.ps2_key(ps2_key)
 );
 
@@ -237,7 +239,8 @@ n70_bridge bridge
 	.fb_base(fb_base),
 	.fb_ready(fb_ready),
 	.boot_hold(boot_hold),
-	.backlight(backlight)
+	.backlight(backlight),
+	.vibra(vibra)
 );
 
 // f2h_irq bits 2 and 3 (GIC SPI 74 and 75) carry the guest's IRQ (rtl/n70_ih.sv) and the timer wake

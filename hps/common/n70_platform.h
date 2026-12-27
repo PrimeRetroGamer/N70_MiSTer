@@ -187,6 +187,7 @@ struct n70cout {        // at PL_COUT_BASE
 #define N70C_FB_READY       0x70u           // publish the frame at this address: its first pixel
 #define N70C_BOOT           0x74u           // write: black until the guest's first frame; read bit 0: waiting
 #define N70C_BACKLIGHT      0x78u           // 0 dimmed, 1-5 slider positions; 3 is unity
+#define N70C_VIBRA          0x7Cu           // how strongly the phone vibrates: 0 not at all, 0xFF fully
 #define N70C_IH_LEVELS      0x80u           // 5 words: levels of the sources the monitor models, IH1 then IH2 banks 0-3
 #define N70C_IH_STATE       0x94u
 #define N70C_IH_IRQ         0x00000001u     // the guest's IRQ

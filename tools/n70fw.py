@@ -104,8 +104,11 @@ def main():
             with open(os.path.join(work, name), 'rb+') as f:
                 os.fsync(f.fileno())
         sync()
-        for name in outputs:
-            os.replace(os.path.join(work, name), os.path.join(d, name))
+        for name in outputs:    # the old one goes first: renamed over it, the MiSTer's exFAT would lose its room
+            path = os.path.join(d, name)
+            if os.path.exists(path):
+                os.remove(path)
+            os.replace(os.path.join(work, name), path)
         sync()
     except (OSError, subprocess.CalledProcessError) as e:
         print(f'failed: {e}')

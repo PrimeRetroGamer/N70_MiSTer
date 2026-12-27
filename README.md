@@ -38,6 +38,7 @@ startup, clock and first-start setup.
 * The phone's 176×208 screen is scanned out by the FPGA at 320×240 / 15 kHz, for
 HDMI or analog video.
 * USB keyboard support, including typing into text fields.
+* Vibration, on gamepads that have it.
 
 **Sound and video**
 
@@ -87,6 +88,10 @@ the core converts them (the OSD shows **Preparing firmware** for about a
 minute), then boots the phone. After that you can delete the two package files,
 but keep the three made there from them (`ape.bin`, `core.rom`,
 `n70patch.bin`).
+
+`firmware` and `memcard` can also be on a USB drive,
+in `games/N70/`. If both drives have firmware, the
+USB drive is used.
 
 The conversion turns keypad tones off in the General profile, so key presses
 don't click over game sound. Turn them back on in Profiles > General >

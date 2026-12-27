@@ -11,9 +11,9 @@
 #define ISI_HEADER      10u
 #define ISI_NEXT        (-1)                // the reply's message is the request's + 1
 
-enum { PN_SMS = 0x02, PN_SECURITY = 0x08, PN_SIM = 0x09, PN_NETWORK = 0x0A, PN_AUDIO = 0x0B, PN_MTC = 0x15,
-       PN_ENERGY = 0x17, PN_CLOCK = 0x19, PN_SETTINGS = 0x23, PN_GPDS = 0x31, PN_LIGHT = 0x3A, PN_WALLET = 0x41,
-       PN_TONE = 0x77, PN_PIPE = 0xD9, PN_NAME = 0xDB };
+enum { PN_SMS = 0x02, PN_SERVICES = 0x06, PN_SECURITY = 0x08, PN_SIM = 0x09, PN_NETWORK = 0x0A, PN_AUDIO = 0x0B,
+       PN_MTC = 0x15, PN_ENERGY = 0x17, PN_CLOCK = 0x19, PN_VIBRA = 0x1C, PN_SETTINGS = 0x23, PN_GPDS = 0x31,
+       PN_LIGHT = 0x3A, PN_WALLET = 0x41, PN_TONE = 0x77, PN_PIPE = 0xD9, PN_NAME = 0xDB };
 enum { MTC_NORMAL = 0x01, MTC_RF_INACTIVE = 0x0A };
 
 #define NET ((volatile struct n70_net *)MON_VA_OF(PL_NET_BASE))

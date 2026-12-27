@@ -10,11 +10,11 @@ media_source=$3
 media_build=$4
 amr=$5
 patch_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+# from the original sources each time: a tree patched by an earlier build would refuse them
+git -C "$source_tree" checkout -q -- .
 for patch_file in "$patch_dir/neobae-shared-dls.patch" "$patch_dir/neobae-song-close.patch" \
     "$patch_dir/neobae-mobile-mix.patch" "$patch_dir/neobae-envelope-render.patch"; do
-    if ! git -C "$source_tree" apply --ignore-space-change --reverse --check "$patch_file" 2>/dev/null; then
-        git -C "$source_tree" apply --ignore-space-change "$patch_file"
-    fi
+    git -C "$source_tree" apply --ignore-space-change "$patch_file"
 done
 cmake -S "$source_tree" -B "$build_tree" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=arm \

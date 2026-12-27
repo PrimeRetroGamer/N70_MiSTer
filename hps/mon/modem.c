@@ -11,12 +11,14 @@ enum { CTRL_LINK_SETUP = 0x05, CTRL_OBJ = 0x01 };           // resource 0
 enum { LOCAL_SUBSCRIBE = 0x00, LOCAL_ECHO = 0x01 };
 enum { MTC_STATE_REQ = 0x01, MTC_STATE_QUERY_REQ = 0x02, MTC_STARTUP_DONE = 0x0B,
        MTC_SHUTDOWN_DONE = 0x12, MTC_STATE_RESP = 0x64, MTC_STATE_QUERY_RESP = 0x65 };
+enum { SERVICES_FAILED_RESP = 0x02 };
 enum { SECURITY_CODE_REQ = 0x01, SECURITY_CODE_FAIL_RESP = 0x03, SECURITY_STARTUP_REQ = 0x11 };
 enum { SETTING_WRITE = 0x02, SETTING_READ = 0x04 };
 enum { AUDIO_VOLUME = 0x14 };
 enum { TONE_START_REQ = 0x01, TONE_START_RESP = 0x02, TONE_STOP_REQ = 0x07, TONE_ENDED_IND = 0x09 };
 enum { LIGHT_BRIGHTNESS_READ_REQ = 0x01, LIGHT_BRIGHTNESS_READ_RESP = 0x02, LIGHT_BRIGHTNESS_WRITE_REQ = 0x03,
        LIGHT_BRIGHTNESS_WRITE_RESP = 0x04, LIGHT_CONTROL_REQ = 0x05 };
+enum { VIBRA_REQ = 0x67, VIBRA_ON = 1, VIBRA_START = 3, VIBRA_END = 4 };         // others: off
 #define LIGHT_BRIGHTNESS_SB   0x10u
 #define LIGHT_BRIGHTNESS_MASK 0x40u
 #define LIGHT_LEVEL_MIN       0xA3u
@@ -25,6 +27,7 @@ enum { LIGHT_BRIGHTNESS_READ_REQ = 0x01, LIGHT_BRIGHTNESS_READ_RESP = 0x02, LIGH
 #define LIGHT_MAIN_DISPLAY    0x03u
 #define LIGHT_CONTROL_OFF     0x02u
 #define LIGHT_CONTROL_ON      0x05u
+#define VIBRA_DEFAULT         55u           // per cent
 
 struct modem g_modem;
 static struct {
@@ -210,6 +213,30 @@ static int light_message(const uint8_t *d, uint32_t len)
     return 1;
 }
 
+// ---- the vibrating motor
+
+// Byte 11: the strength, -100 to 100 per cent (below 0 the motor turns the other way), 0 for the modem's own choice
+static int vibra_message(const uint8_t *d, uint32_t len)
+{
+    uint32_t strength;
+    int on;
+
+    if (d[9] != VIBRA_REQ || len < 13u)
+        return 0;
+    on = d[12] == VIBRA_ON || d[12] == VIBRA_START;
+    strength = d[11] < 0x80u ? d[11] : 0x100u - d[11];
+    if (!strength)
+        strength = VIBRA_DEFAULT;
+    if (strength > 100u)
+        strength = 100u;
+    FPGA_REG(N70C_VIBRA) = on ? strength * 0xFFu / 100u : 0u;
+    // success, and who uses the motor now. An echo reads as an error: the phone would not start it
+    const uint8_t done[] = {0, d[12] == VIBRA_END ? 0 : d[10]};
+    isi_send(d, ISI_NEXT, done, sizeof done);
+    logt("ssi: vibra %02x mode %u", d[11], d[12]);
+    return 1;
+}
+
 // ---- sound
 
 static void media_volume(const uint8_t *d, uint32_t len)
@@ -321,12 +348,23 @@ static int security_message(const uint8_t *d)
     return 1;
 }
 
+// Codes for the network, such as *#21# or a number of one or two digits: refused. The phone's telephone server does not
+// survive an answer that makes no sense, and the phone stops with it.
+static int services_message(const uint8_t *d)
+{
+    static const uint8_t no_details[4];
+
+    isi_send(d, SERVICES_FAILED_RESP, no_details, sizeof no_details);
+    return 1;
+}
+
 // ---- requests
 
 static int answer(const uint8_t *d, uint32_t len, uint32_t size)
 {
     switch (d[3]) {
     case PN_SMS: return sms_message(d, len);
+    case PN_SERVICES: return services_message(d);
     case PN_SECURITY: return security_message(d);
     case PN_SIM: return sim_message(d, len);
     case PN_NETWORK: return network_message(d);
@@ -334,6 +372,7 @@ static int answer(const uint8_t *d, uint32_t len, uint32_t size)
     case PN_ENERGY: return energy_message(d);
     case PN_SETTINGS: return settings_message(d, len);
     case PN_LIGHT: return light_message(d, len);
+    case PN_VIBRA: return vibra_message(d, len);
     case PN_WALLET: return wallet_message(d, size);
     case PN_TONE: return tone_message(d, size);
     case PN_CLOCK:

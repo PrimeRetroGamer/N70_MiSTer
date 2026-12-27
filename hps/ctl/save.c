@@ -11,19 +11,18 @@
 #include "ctl.h"
 #include "nand_store.h"
 
-// Saves a small file, whole or not at all: temp file, fsync, rename, and syncfs, because the exFAT driver keeps folder
-// entries in memory for a while (nand_store.c). 0: done
+// Saves a small file, whole or not at all: NAME.tmp, which then takes its place (replace.c). 0: done
 int save_file(const char *path, const void *data, size_t n)
 {
     char tmp[128];
     int fd, error = 0;
 
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    snprintf(tmp, sizeof tmp, "%.*s.tmp", (int)strcspn(path, "."), path);
     fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0)
         return -1;
     errno = EIO;                            // what a short write leaves
-    if (write(fd, data, n) != (ssize_t)n || fsync(fd) || rename(tmp, path) || syncfs(fd)) {
+    if (write(fd, data, n) != (ssize_t)n || fsync(fd) || replace_file(tmp, path)) {
         error = errno;
         unlink(tmp);
     }

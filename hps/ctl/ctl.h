@@ -15,12 +15,13 @@
 
 #define CORE            "N70"
 #define GAMES           "/media/fat/games/N70"
-#define FW_DIR          GAMES "/firmware"       // the RM84 package files and what n70fw.py makes from them
 #define F_MON           GAMES "/bin/n70mon.bin"
+// These are in the phone's folder (folder.c)
+#define FW_DIR          "firmware"              // the RM84 package files and what n70fw.py makes from them
 #define F_ROM           FW_DIR "/core.rom"
 #define F_APE           FW_DIR "/ape.bin"
 #define F_PATCH         FW_DIR "/n70patch.bin"
-#define F_CARD          GAMES "/memcard"
+#define F_CARD          "memcard"
 #define SAVES           "/media/fat/saves/N70"
 #define F_NAND          SAVES "/nand.raw"       // the phone's flash (nand_store.c)
 #define F_WALLET        SAVES "/wallet.bin"     // the modem's secure storage (struct n70wallet, mon/wallet.c)
@@ -85,8 +86,15 @@ int cmd_boot(void);
 int cmd_stop(void);
 int cmd_power(uint32_t ms);
 
+// folder.c
+void enter_folder(void);
+
 // firmware.c
 const char *firmware_ready(void);       // NULL, or the message to show
+
+// replace.c
+int replace_file(const char *tmp, const char *path);
+int replace_finish(const char *path);
 
 // save.c
 int save_file(const char *path, const void *data, size_t n);

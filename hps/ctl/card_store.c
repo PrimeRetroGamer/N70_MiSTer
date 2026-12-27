@@ -284,7 +284,10 @@ static int serial_put(int state, uint32_t serial)
     if (fd < 0)
         return -1;
     int bad = card_io(fd, text, (size_t)n, 0, 1) || fsync(fd);
-    if (close(fd) || bad || renameat(state, SERIAL ".tmp", state, SERIAL) || syncfs(state))
+    bad |= close(fd);
+    if (!bad)
+        unlinkat(state, SERIAL, 0);         // renamed over it, exFAT would lose its room
+    if (bad || renameat(state, SERIAL ".tmp", state, SERIAL) || syncfs(state))
         return -1;
     return 0;
 }

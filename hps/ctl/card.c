@@ -26,7 +26,7 @@
 #define NEWS        "note 6000"
 
 #define NOT_WRITTEN "Memory card not saved.\nRetries at the next start."
-#define NO_ROOM     "Memory card not saved.\nMiSTer's SD card is full.\nFree space outside memcard."
+#define NO_ROOM     "Memory card not saved.\nThe drive is full.\nFree space outside memcard."
 #define NOT_OPENED  "Can't open memory card.\nLog: " F_CARD_LOG
 #define LEFT_OUT    "Some card files not saved.\nTheir names can't be used.\nLog: " F_CARD_LOG
 
@@ -88,7 +88,7 @@ static int request(struct worker *w)
                 w->last_write = mono_ms();
             } else if ((error == ENOSPC || error == EFBIG) && !w->full_said && w->notice) {
                 w->full_said = true;    // once until a write-back; the phone now sees write errors
-                w->notice(PROBLEM, error == ENOSPC ? "Can't write to memory card.\nMiSTer's SD card is full." :
+                w->notice(PROBLEM, error == ENOSPC ? "Can't write to memory card.\nThe drive is full." :
                                                      "Too many card changes.\nReinsert card to save them.");
             }
         }
