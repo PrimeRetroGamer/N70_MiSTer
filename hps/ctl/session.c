@@ -20,6 +20,8 @@
 #define NAND_USER       (0xAC0u * 32u)  // the first page after the firmware's, which the phone formats itself
 #define PAGE            512u
 #define PAGE_SPARE      528u            // with its spare bytes
+#define START_REASON    0xC08u          // in the phone's SRAM, where its boot loader leaves it
+#define START_POWER_ON  0x1u
 
 struct start {
     const char *nand;                   // the saved phone, NULL: a new one
@@ -164,6 +166,8 @@ static int load_phone(const struct start *s)            // 0: everything is in D
     if (load_file(F_ROM, PL_SDRAM_BASE + ROM_AT, PL_SDRAM_SIZE - ROM_AT))
         return -1;
     ddr_fill(PL_SRAM_BASE, PL_SRAM_SIZE, 0);
+    // Without it the phone takes the start for one after a crash, and skips its start-up animation and tune.
+    mwr(PL_SRAM_BASE + START_REASON, START_POWER_ON);
     ddr_fill(PL_DSPMEM_BASE, PL_DSPMEM_SIZE, 0);
     ddr_fill(PL_SDRAM_BASE + ROM_AT + ROM_SIZE, PL_SDRAM_SIZE - ROM_AT - ROM_SIZE, 0);
     if (s->nand ? load_file(s->nand, PL_NAND_BASE, PL_NAND_SIZE) : build_nand(F_APE))
